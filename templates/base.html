@@ -1,0 +1,15 @@
+<!doctype html><html lang="de-CH" data-theme="dark"><head><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title|default('Pension')}} · AJ Pension</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('pension-theme')||'dark'}catch(e){}</script>
+<link rel=stylesheet href="/static/finance.css"></head><body>
+{% macro fields(action) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=action value="{{action}}">{% endmacro %}
+<header class=topbar><a class=brand href="/"><span class=brand-mark>AJ</span><span><strong>AJ PENSION</strong><small>HOUSEHOLD STEERING</small></span></a>
+{% if session.ok %}<nav class=nav>{% for key,name in nav.items() %}<a href="/{{key}}" class="{{'active' if request.path=='/'+key else ''}}" {{'download' if key=='export' else ''}}>{{name}}</a>{% endfor %}</nav>{% endif %}
+<button id=theme type=button></button>
+{% if session.ok %}<form method=post action="/">{{fields('logout')}}<button>Abmelden</button></form>{% endif %}</header>
+<main class=shell>{% for message in get_flashed_messages() %}<aside>{{message}}</aside>{% endfor %}{% block content %}{% endblock %}</main>
+<script>
+const el=document.documentElement,btn=document.querySelector('#theme');
+function label(){btn.textContent=el.dataset.theme==='dark'?'☀ Hell':'☾ Dunkel'}
+label();btn.onclick=()=>{el.dataset.theme=el.dataset.theme==='dark'?'light':'dark';label();try{localStorage.setItem('pension-theme',el.dataset.theme)}catch(e){}};
+document.querySelector('.nav .active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+</script></body></html>

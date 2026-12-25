@@ -6,3 +6,7 @@
 !templates/page.html
 !planning.py
 !templates/planning.html
+!finance.py
+!templates/*.html
+!static/
+!static/*.css

@@ -1,4 +1,4 @@
-# Pension · 0.2
+# Pension · 0.3
 
 Eigenständige deutschsprachige Web-App für einen Haushalt. SQLite unter /data/retirement.db.
 Keine Verbindung zu AJ Finance, keine Beispieldaten, kein externer Analysedienst.
@@ -39,7 +39,7 @@ Ein gemeinsames Passwort, nur für privaten Zugriff hinter HTTPS. Pro Upload nur
 ZKB mit oder ohne Details, UBS deutsch, Raiffeisen englische Spalten, Swisscard CSV oder textbasierte deutsche Cashback-PDFs. Fremdwährungsumsätze werden zum abgerechneten CHF-Wert erfasst. Bei Swisscard pro Zeitraum ein Format verwenden. Abweichende Händlertexte aus nativen CSV können beim Abgleich mit PDF zu Dubletten führen.
 Offene Bankbuchungen manuell zuordnen. Die Monatszahl enthält nur zugeordnete Ausgaben. Schweizer Kartenkäufe werden zunächst als Lebensunterhalt geführt. Kartenabrechnungen prüfen.
 VIAC je Partner und Stichtag, erneute Erfassung ersetzt den Tageswert. Kapitalberechnung setzt einen kumulierten Gewinn in CHF seit Beginn voraus.
-Automatische Transferpaarung ist noch offen. Vor produktivem Einsatz Daten kontrollieren.
+Eindeutige Gegenbuchungen in Review bestätigen. Vor produktivem Einsatz Daten kontrollieren.
 
 Tests mit Python 3.12 und pip install -r requirements.txt, danach python -m unittest.
 
@@ -56,6 +56,19 @@ Bei dieser Variante auch bei allen weiteren Compose-Befehlen -f compose.nas.yaml
 
 ## Vermögen und Pension
 
-Vor dem Update Datenbank sichern. Beim Start kommen zwei Tabellen hinzu, vorhandene Buchungen und VIAC-Stände bleiben erhalten. Für alte Bankimporte den Saldo manuell nachtragen oder denselben Export mit identischer Kontozuordnung erneut importieren. Der Saldo wird auch bei übersprungenen Buchungen geprüft. Bei UBS wird der Schlusssaldo aus dem Kopf benötigt. Bei Raiffeisen und ZKB wird die Reihenfolge am letzten Buchungstag über die Saldenfolge geprüft. Bei Unklarheit manuell erfassen.
+Vor dem Update Datenbank sichern. Beim Start werden fehlende Tabellen ergänzt, vorhandene Buchungen und VIAC-Stände bleiben erhalten. Für alte Bankimporte den Saldo manuell nachtragen oder denselben Export mit identischer Kontozuordnung erneut importieren. Der Saldo wird auch bei übersprungenen Buchungen geprüft. Bei UBS wird der Schlusssaldo aus dem Kopf benötigt. Bei Raiffeisen und ZKB wird die Reihenfolge am letzten Buchungstag über die Saldenfolge geprüft. Bei Unklarheit manuell erfassen.
 
 Unter /planung mit einem gemeinsamen Stichtag starten. Die Projektion verwendet jeweils den letzten Wert vor dem ersten Planmonat. Änderungen an älteren Ständen können die Projektion ändern. Guthaben aus bereits erfolgten PK-Bezügen nur einmal erfassen. Auszahlungen von Partner B im Szenario als Nettobetrag eingeben. Ausgaben und Einnahmen sind manuelle Planwerte. Die Rendite gilt nur für vorhandene Anlagen, keine automatische Wiederanlage. Die Szenarien sind reine Modellrechnungen.
+
+## AJ Pension 0.3 · Haushalt und Planung
+
+Das Design orientiert sich an AJ Finance. Pension bleibt eine eigene Flask-Anwendung mit separatem Volume. Kein Zugriff auf AJ Finance oder dessen Konten. Update im bestehenden Compose-Projekt nach Sicherung der SQLite-Datenbank über pull und up -d. Keine Volumes löschen. Das alte lokale TAR enthält die erste Version.
+
+- Steering zeigt die zugeordneten Buchungen des gewählten Monats, daneben die letzten verfügbaren Vermögenswerte. Offene Buchungen und separate Konten zählen nicht als Istwerte.
+- Unter Transaktionen nach Zeitraum, Konto, Text, Kartenziffern, Kategorie und absoluten Beträgen filtern. Review schlägt Zuordnungen vor. Lernen gilt für offene und neu importierte Buchungen mit gleichem normalisiertem Text und Vorzeichen. Das Entfernen einer Regel ändert frühere Zuordnungen nicht.
+- Interne Überträge benötigen einen beidseitig eindeutigen Gegenbetrag auf einem anderen Haushaltskonto innerhalb von drei Kalendertagen. Die Bestätigung ordnet beide Seiten zu. Kartenausgleich separat prüfen.
+- Ab drei ähnlichen Terminen bei identischem Betrag lassen sich Ausgaben als Vorschlag übernehmen. Rhythmus 1, 3, 6 oder 12 Monate. Ausgelaufene Verträge nicht erneut einplanen.
+- Budget und Forecast teilen Planpositionen. Ohne Endmonat entsteht eine Einmalzahlung. Monatswerte ersetzen die jeweilige Kategorie inklusive Einzelzahlungen, leere Felder entfernen die Abweichung. Der Forecast rechnet volle Monate ab dem gewählten Start auf Basis des heutigen Guthabens, ohne zwischenzeitliche Geldflüsse oder Depotverkäufe.
+- Zwei Hypotheken mit frei einzugebendem Zins und Anschlusszins. Kein Live-Zinsfeed. Monatszins auf die modellierte Restschuld vor der Monatsamortisation. Zins ist Fixkostenbestandteil, Tilgung reduziert die Liquidität. Änderungen der Zinsannahmen wirken auch auf den Modellvergleich. Die langfristige Pensionssimulation behält eigene Annahmen.
+- Export erzeugt eine private JSON-Analyse in Rappen mit Monatswerten, Salden, manuellen Planbezeichnungen, Importabdeckung, Hypotheken, Depots und Rentenszenarien. Vor dem Teilen prüfen. Keine automatische Übertragung an ChatGPT. Kein Backup.
+- Logs enthalten UTC-Zeit, direkte Client-IP, URL-Pfad ohne Suchparameter, Methode, Aktion und HTTP-Status. Keine Auswertung von Standort oder Aufenthaltsdauer. 2000 Einträge maximal, 250 angezeigt. Die Einstellung Hell/Dunkel bleibt im Browser.
