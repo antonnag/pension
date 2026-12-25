@@ -31,6 +31,7 @@ class Planning(unittest.TestCase):
         data=dict(self.p,csrf='test',action='plan',start='2030-01')
         r=c.post('/planung',data=data,follow_redirects=True)
         self.assertIn(b'Jahreswerte',r.data)
+        self.assertIn(b'min="-50" max="30"',r.data)
         self.assertIn(b'2\xe2\x80\x99500.00',r.data)
     def test_balance(self):
         seq=[('2025-02-01',50,'','','',100),('2025-02-01',20,'','','',120)]
