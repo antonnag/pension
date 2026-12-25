@@ -8,7 +8,7 @@ from flask import Flask, request, render_template, redirect, flash, abort, sessi
 from imports import read, keyed, day, cents
 
 app = Flask(__name__)
-APP_VERSION = "0.5.6"
+APP_VERSION = "0.6.0"
 APP_REVISION = os.getenv("APP_REVISION", "local")
 BUILD_ID = APP_REVISION[:12] if APP_REVISION != "local" else "local"
 
@@ -53,6 +53,9 @@ with sqlite3.connect(path) as db:
     """)
 
     account_store.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS report_archive (
+        id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data_as_of TEXT, report_month TEXT NOT NULL,
+        filename TEXT NOT NULL, app_version TEXT NOT NULL, pdf BLOB NOT NULL)""")
 
 planning.register(app, path)
 
@@ -225,18 +228,70 @@ def home():
             )
         return redirect("/steering")
 
-@app.get("/export/wealth.pdf")
-def wealth_report():
-    if not session.get("ok"):
-        return redirect("/")
+def _archive_wealth():
     from datetime import datetime
     from zoneinfo import ZoneInfo
-    from flask import Response
     from wealth_pdf import build_pdf
-    today = datetime.now(ZoneInfo("Europe/Zurich")).date()
-    with sqlite3.connect(path, timeout=10) as db:
-        db.execute("begin")
+    from uuid import uuid4
+    now = datetime.now(ZoneInfo("Europe/Zurich"))
+    today = now.date()
+    report_id = uuid4().hex
+    filename = f"AJ-Pension-Vermoegen-{today.isoformat()}-{now:%H%M%S}-{report_id[:8]}.pdf"
+    with sqlite3.connect(path, timeout=30) as db:
+        # One consistent snapshot and one atomic insert; no old report is modified.
+        db.execute("begin immediate")
+        as_of = db.execute("""SELECT max(d) FROM (
+            SELECT d FROM positions UNION ALL SELECT d FROM vi
+        ) WHERE d<=?""", (today.isoformat(),)).fetchone()[0]
         payload = build_pdf(db, today)
-    return Response(payload, mimetype="application/pdf", headers={
-        "Content-Disposition": f"attachment; filename=AJ-Pension-Vermoegen-{today.isoformat()}.pdf"
+        db.execute("INSERT INTO report_archive VALUES (?,?,?,?,?,?,?)",
+                   (report_id, now.isoformat(timespec="seconds"), as_of,
+                    today.strftime("%Y-%m"), filename, APP_VERSION, payload))
+    return report_id
+
+
+@app.get("/reports")
+def reports_page():
+    if not session.get("ok"):
+        return redirect("/")
+    token = session.setdefault("csrf", secrets.token_hex(24))
+    with sqlite3.connect(path, timeout=10) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("""SELECT id, created_at, data_as_of, report_month, filename,
+            app_version, length(pdf) AS size FROM report_archive ORDER BY created_at DESC, id DESC""").fetchall()
+    return render_template("reports.html", title="Reports", reports=rows, token=token)
+
+
+@app.post("/reports/generate")
+def generate_report():
+    if not session.get("ok"):
+        return redirect("/")
+    token = session.get("csrf")
+    if not token or not hmac.compare_digest(request.form.get("csrf", ""), token):
+        abort(403)
+    report_id = _archive_wealth()
+    flash("Vermögensbericht erstellt und dauerhaft archiviert.")
+    return redirect("/reports#report-" + report_id, code=303)
+
+
+@app.get("/reports/<report_id>/download")
+def archived_report(report_id):
+    if not session.get("ok"):
+        return redirect("/")
+    from flask import Response
+    with sqlite3.connect(path, timeout=10) as db:
+        row = db.execute("SELECT filename,pdf FROM report_archive WHERE id=?", (report_id,)).fetchone()
+    if not row:
+        abort(404)
+    return Response(row[1], mimetype="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{row[0]}"',
+        "Cache-Control": "no-store"
     })
+
+
+@app.get("/export/wealth.pdf")
+def wealth_report():
+    # Legacy direct download also archives the exact generated file.
+    if not session.get("ok"):
+        return redirect("/")
+    return archived_report(_archive_wealth())

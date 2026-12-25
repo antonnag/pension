@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Reports</h1>
+<p>Vermögensberichte als unveränderliche PDF-Dateien. Neue Importe ändern bereits archivierte Berichte nicht.</p>
+<section class="panel">
+  <h2>Vermögensbericht erstellen</h2>
+  <p>Kontosalden, Vermögensentwicklung der letzten fünf Monate und VIAC-Auswertung. Aktueller Datenstand beim Erstellen.</p>
+  <form action="{{url_for('generate_report')}}" method="post">
+    <input type="hidden" name="csrf" value="{{token}}">
+    <button type="submit">PDF generieren und archivieren</button>
+  </form>
+</section>
+<h2>Report-Archiv</h2>
+{% if reports %}
+<div style="overflow-x:auto"><table>
+<thead><tr><th>Zeitraum</th><th>Erstellt (CH)</th><th>Saldo-Stand bis</th><th>Version</th><th>Grösse</th><th>PDF</th></tr></thead>
+<tbody>{% for r in reports %}<tr id="report-{{r.id}}"><td>{{r.report_month}}</td><td>{{r.created_at[:10]}} {{r.created_at[11:19]}}</td><td>{{r.data_as_of or '–'}}</td><td>{{r.app_version}}</td><td>{{(r.size/1024)|round(1)}} KB</td><td><a class="btn" href="{{url_for('archived_report',report_id=r.id)}}" download>Herunterladen</a></td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p>Noch keine Reports generiert.</p>{% endif %}
+{% endblock %}

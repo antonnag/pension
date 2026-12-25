@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% block content %}<div class=planning><h1>Vermögen und Pension</h1><p><a class=btn href="{{url_for('wealth_report')}}" download>Vermögensbericht PDF (5 Monate)</a></p>
+{% extends "base.html" %}{% block content %}<div class=planning><h1>Vermögen und Pension</h1><p><a class=btn href="{{url_for('reports_page')}}">Reports · Vermögensbericht PDF</a></p>
 <section><h2>Vermögen am {{today.strftime('%d.%m.%Y')}}</h2>
 {% if data %}
 <div class=grid>{% for k,l in [('free','Frei verfügbar'),('net','Nettovermögen'),('locked','Gebundene Vorsorge')] %}<article>{{l}} · CHF<strong>{{tot[k]|chf}}</strong></article>{% endfor %}</div>

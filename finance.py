@@ -28,6 +28,7 @@ NAV = {
     "viac": "VIAC",
     "imports": "Import",
     "logs": "Logs",
+    "reports": "Reports",
     "export": "Export",
 }
 EXPENSES = ["Lebensunterhalt", "Fixkosten", "Steuern", "Ferien", "Sonstige Ausgaben"]

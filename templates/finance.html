@@ -53,7 +53,7 @@
 {% if area in ['budget','mortgage'] %}<form><a class=btn href="/{{area}}?month={{shift(m,-1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Vormonat">←</a><label>Monat<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button><a class=btn href="/{{area}}?month={{shift(m,1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Folgemonat">→</a></form>{% endif %}</div>
 {% if area in ['imports','viac'] %}{% include 'inputs.html' %}
 {% elif area=='steering' %}
-<div class=row><a class=btn href="{{url_for('wealth_report')}}" download>Vermögensbericht PDF (5 Monate)</a></div>
+<div class=row><a class=btn href="{{url_for('reports_page')}}">Reports · Vermögensbericht PDF</a></div>
 {{sv.dashboard()}}
 {{history_table()}}
 {% elif area=='budget' %}
