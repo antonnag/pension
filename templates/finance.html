@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% import 'steering_views.html' as sv with context %}
 {% macro kpi(name,v,note='',featured=false) %}
 <article class="kpi {{'featured' if featured}}"><div class=kpi-label>{{name}}</div><div class=kpi-value>{{v}}</div><div class=kpi-foot>{{note}}</div></article>
 {% endmacro %}
@@ -9,7 +10,7 @@
 <label>Kategorie<select name=kind>{{options(kinds,e.kind)}}</select></label>
 <label>CHF je Termin<input type=number min=.01 step=.01 name=amount required value="{{e.amount/100 if e.amount else ''}}"></label>
 <label>Von<input required type=month name=first value="{{e.first or m}}"></label>
-<label>Bis · leer = einmalig<input type=month name=last value="{{e.last if edit else shift(e.first,23) if e.key else ''}}"></label>
+<label>Bis · leer = einmalig<input type=month name=last value="{{e.last if edit and e.last!='9900-12' else shift(e.first,23) if e.key else ''}}"></label><label class=check><input type=checkbox name=ongoing {{'checked' if edit and e.last=='9900-12'}}>Laufend ohne Endmonat</label>
 <label>Alle … Monate<select name=step>{{options([1,3,6,12],e.step)}}</select></label><button type=submit>{{'Ändern' if edit else 'In Forecast übernehmen' if e.key else 'Einplanen'}}</button></form>
 {% endmacro %}
 {% macro timeline(series) %}
@@ -49,16 +50,14 @@
 {% endmacro %}
 {% block content %}
 <div class=page-head><div><div class=eyebrow>AJ Pension · CHF</div><h1>{{title}}</h1></div>
-{% if area in ['budget','steering','forecast','mortgage'] %}<form><a class=btn href="/{{area}}?month={{shift(m,-1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Vormonat">←</a><label>Monat<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button><a class=btn href="/{{area}}?month={{shift(m,1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Folgemonat">→</a></form>{% endif %}</div>
+{% if area in ['budget','mortgage'] %}<form><a class=btn href="/{{area}}?month={{shift(m,-1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Vormonat">←</a><label>Monat<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button><a class=btn href="/{{area}}?month={{shift(m,1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Folgemonat">→</a></form>{% endif %}</div>
 {% if area in ['imports','viac'] %}{% include 'inputs.html' %}
-{% elif area in ['steering','budget'] %}
+{% elif area=='steering' %}
+{{sv.dashboard()}}
+{{history_table()}}
+{% elif area=='budget' %}
 {{month_cards()}}
-{% if oldest and oldest<stale_before %}<aside>Ältester Stand · {{oldest}}. <a href="/planung">Salden prüfen →</a></aside>{% endif %}
-{% if area=='steering' %}{{balances()}}{% endif %}
-<div class=layout-main>{{comparison()}}
-{% if area=='steering' %}<section class=panel><h2>Ausblick · nächste 12 Monate</h2>
-{% if entries or loans %}{{timeline(future[:12])}}<div class=kpi-grid>{{kpi('Nächster Monat',future[0].flow|chf,future[0].month)}}{{kpi('Liquidität nach 12 Monaten',future[11].cash|chf if has_cash else '–',future[11].month)}}</div>{% else %}<p>Übernimm wiederkehrende Einnahmen und Ausgaben im Review oder erfasse Planwerte.</p>{% endif %}
-<div class=row><a class=btn href="/forecast?month={{start_forecast}}">Forecast öffnen</a><a class=btn href="/planung#vergleich">Pension simulieren</a></div></section>{% endif %}</div>
+{{comparison()}}
 {{history_table()}}
 {% elif area in ['transactions','review'] %}
 <section class=panel><form><label>Suche<input name=q placeholder="Händler, Text, Karte" value="{{query.q}}"></label><label>Konto<select name=ac><option value="">Alle</option>{{options(accounts,query.ac)}}</select></label>
@@ -74,14 +73,10 @@
 <div class=row>{% if page>1 %}<a href="{{url_for('finance',area=area,page=page-1,**query)}}">← Zurück</a>{% endif %}Seite {{page}} von {{(found+49)//50}}{% if page*50<found %}<a href="{{url_for('finance',area=area,page=page+1,**query)}}">Weiter →</a>{% endif %}</div>
 {% else %}<p>Keine passenden Buchungen.</p>{% endif %}</section>
 {% elif area=='forecast' %}
-{{month_cards()}}
-{{comparison()}}
-{% if month_forecast %}<section class=panel><div class=kpi-grid>{{kpi('Prognose Monatsende',month_forecast.cash|chf if has_cash else '–',m,true)}}{{kpi('Einnahmen geplant',month_forecast.plan_income|chf)}}{{kpi('Ausgaben geplant',month_forecast.costs|chf)}}{{kpi('Geldfluss geplant',month_forecast.flow|chf)}}</div></section>{% endif %}
-<section class=panel><h2>Liquiditätsforecast · ab {{start_forecast}}</h2>{{timeline(future[:horizon])}}
-<p>Start ist der aktuelle erfasste Bankbestand. Sobald der laufende Monat Buchungen enthält, wird er als vorläufiges Actual geführt; die Liquiditätsprojektion beginnt im Folgemonat. Der Monatsplan bleibt separat sichtbar.</p>
-{% if not has_cash %}<aside>Kein erfasster Guthabenstand. Kontostandsprognosen bleiben leer.</aside>{% endif %}
-<div class=scroll><table><tr><th>Monat</th><th>Einnahmen</th><th>Ausgaben</th><th>Zins enthalten</th><th>Amortisation</th><th>Geldfluss</th><th>Kontostand</th></tr>
-{% for f in future %}<tr class="{{'selected-month' if f.month==m}}"><td><a href="/forecast?month={{f.month}}&months={{horizon}}">{{f.month}}</a></td>{% for v in [f.plan_income,f.costs,f.interest,f.repay,f.flow] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}<td>{{f.cash|chf if has_cash else '–'}}</td></tr>{% endfor %}</table></div></section>
+{{sv.forecast_view()}}
+<section class=panel><h2>Forecast-Tabelle · Monat für Monat</h2>
+<div class=scroll><table><tr><th>Monat</th><th>Opening</th><th>Einnahmen</th><th>Ausgaben</th><th>Amortisation</th><th>Netto</th><th>Closing</th></tr>
+{% for f in horizon_future %}<tr class="{{'selected-month' if f.month==m}}"><td><a href="/forecast?month={{f.month}}&months={{horizon}}#month-detail">{{f.month}}</a></td><td>{{f.opening|chf if has_cash else '–'}}</td>{% for v in [f.plan_income,f.costs,f.repay,f.flow] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}<td>{{f.cash|chf if has_cash else '–'}}</td></tr>{% endfor %}</table></div></section>
 {{history_table()}}
 {% elif area=='mortgage' %}
 <section class=panel><h2>Hypothekarbelastung · {{m}}</h2><div class=kpi-grid>{{kpi('Restschuld',parts|sum(attribute='balance')|chf,'Modellwert',true)}}{{kpi('Monatszins',cur.interest|chf)}}{{kpi('Amortisation',cur.repay|chf)}}{{kpi('Mehrzins bei +1 Prozentpunkt',(parts|sum(attribute='balance')/1200)|chf,'Pro Monat')}}</div>
@@ -99,8 +94,8 @@
 <p>Ein Betrag ersetzt für diesen Monat die Summe der Planpositionen dieser Kategorie inklusive Einzelzahlungen. Leer lassen für den Standardwert. Hypothekarzinsen kommen separat hinzu.</p>
 <form method=post>{{fields('override')}}<input type=hidden name=month value="{{m}}">
 {% for k in kinds %}<label>{{k}}<input name="{{k}}" type=number min=0 step=.01 placeholder="{{standard[k]|chf}}" value="{{custom[k]/100 if k in custom else ''}}"></label>{% endfor %}<button type=submit>Monat speichern</button></form></section>
-<section class=panel id=plan><h2>Planposition hinzufügen</h2><p>Positive Beträge eingeben. Eine einmalige Ausgabe erhält nur einen Startmonat. Laufende Positionen benötigen einen Endmonat. Budget und Forecast verwenden dieselben Positionen.</p>{{entry()}}</section>
-<section class=panel><h2>Planpositionen · {{entries|length}}</h2>{% for e in entries %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · {{e.first}} {{'bis '+e.last if e.first!=e.last else '· einmalig'}}</summary>{{entry(e,true)}}<form method=post onsubmit="return confirm('Diese Planposition entfernen?')">{{fields('remove')}}<input name=id type=hidden value="{{e.id}}"><button>Entfernen</button></form></details>{% endfor %}</section>
+<section class=panel id=plan><h2>Planposition hinzufügen</h2><p>Positive Beträge eingeben. Eine einmalige Ausgabe erhält nur einen Startmonat. Für laufende Positionen „Laufend ohne Endmonat“ oder ein Enddatum wählen. Budget und Forecast verwenden dieselben Positionen.</p>{{entry()}}</section>
+<section class=panel><h2>Planpositionen · {{entries|length}}</h2>{% for e in entries %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · {{e.first}} {{'· laufend' if e.last=='9900-12' else 'bis '+e.last if e.first!=e.last else '· einmalig'}}</summary>{{entry(e,true)}}<form method=post onsubmit="return confirm('Diese Planposition entfernen?')">{{fields('remove')}}<input name=id type=hidden value="{{e.id}}"><button>Entfernen</button></form></details>{% endfor %}</section>
 {% endif %}
 {% if area in ['forecast','review'] %}
 <section class=panel id=recurring><h2>Wiederkehrende Einnahmen und Ausgaben · {{patterns|length}} Vorschläge</h2><p>Ähnliche Beträge und wiederkehrende Termine. Erst nach Bestätigung in den Monatsforecast aufnehmen. Ältere Vorschläge besonders auf Fortbestand prüfen.</p>

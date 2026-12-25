@@ -237,6 +237,41 @@ def calc(data, entries, positions, loans, m, overrides=None):
     )
 
 
+def actual_breakdown(data):
+    """Group booked household transactions by normalized merchant and category."""
+    groups=defaultdict(lambda: [0,0])
+    for x in data:
+        if x.get("excluded",x["ac"] in EXCLUDED) or x["kind"] not in KINDS or not x["v"]:
+            continue
+        key=(x["kind"],x.get("key") or merchant(x["t"]))
+        groups[key][0]+=x["v"] if x["kind"] in INCOMES else -x["v"]
+        groups[key][1]+=1
+    return [dict(kind=k,label=label,amount=v,count=n) for (k,label),(v,n) in
+            sorted(groups.items(),key=lambda item:-abs(item[1][0]))]
+
+
+def plan_breakdown(f, overrides):
+    """Reconcile line items to effective category totals, including fixed overrides."""
+    result=[]
+    for k in KINDS:
+        positions=[e for e in f["planned_positions"] if e["kind"]==k]
+        if k in overrides and not f["frozen"]:
+            result.append(dict(kind=k,label="Individueller Monatswert",amount=overrides[k]))
+            subtotal=overrides[k]
+        else:
+            result.extend(dict(kind=k,label=e["label"],amount=e["amount"]) for e in positions)
+            subtotal=sum(e["amount"] for e in positions)
+        if k=="Fixkosten" and f["interest"]:
+            result.append(dict(kind=k,label="Hypothekarzinsen",amount=f["interest"]))
+            subtotal+=f["interest"]
+        delta=f["plan"][k]-subtotal
+        if delta:
+            result.append(dict(kind=k,label="Monatskorrektur / gesicherter Sollwert",amount=delta))
+    if f["repay"]:
+        result.append(dict(kind="Amortisation",label="Hypothekaramortisation",amount=f["repay"]))
+    return result
+
+
 def freeze_months(db,before):
     c=db.cursor(); c.row_factory=sqlite3.Row
     entries=list(c.execute("select * from entries"))
@@ -298,7 +333,7 @@ def change(db, r, data, types):
         db.execute("delete from entries where id=?", (int(r["id"]),))
     elif action == "entry":
         a = ym(r["first"])
-        b = ym(r["last"] or a)
+        b = "9900-12" if r.get("ongoing") else ym(r["last"] or a)
         step = int(r["step"])
         k = r["kind"]
         v = cents(r["amount"])
@@ -505,20 +540,43 @@ def register(app, path, types, coverage):
             for i in range(max(horizon,min(720,max(0,index(m)-index(start_forecast))+1)) if area in ("forecast","steering","export","budget") else 0):
                 f=period(shift(start_forecast,i))
                 cash+=f["flow"]
-                future.append(dict(f,cash=cash))
+                future.append(dict(f,cash=cash,opening=cash-f["flow"]))
             history=[]
             for i in range(12):
                 h=shift(today[:7],i-11)
                 f=period(h)
                 cutoff=min(today,(date.fromisoformat(shift(h,1)+"-01")-timedelta(days=1)).isoformat())
-                _,t=snapshot(db,cutoff)
+                pos,t=snapshot(db,cutoff)
                 f["cash"]=t["cash"]
-                f["has_cash"]=bool(snapshot(db,cutoff)[0])
+                f["has_cash"]=any(a in pos and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in pos
+                f["wealth"]=t["free"] if f["has_cash"] or any(a in pos for a in ("VIAC A","VIAC B","Weitere Anlagen")) else None
                 history.append(f)
             account_cutoff=min(today,(date.fromisoformat(shift(m,1)+"-01")-timedelta(days=1)).isoformat())
             selected_positions,_=snapshot(db,account_cutoff)
             has_cash=any(a in positions and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
             month_forecast=next((x for x in future if x["month"]==m),None)
+            # The steering timeline has a fixed rolling window like AJ Finance.
+            # Missing Actuals are deliberately null, not zero.
+            steering=[]
+            by_month={f["month"]:f for f in future}
+            by_history={f["month"]:f for f in history}
+            for i in range(-3,9):
+                month=shift(today[:7],i)
+                h=by_history.get(month)
+                f=by_month.get(month)
+                actual=h if h and h["n"] else None
+                steering.append(dict(month=month,actual=actual,plan=f or h or period(month),
+                    forecast=f,wealth=(f["cash"]+total["invest"] if has_cash else None) if f else h["wealth"] if h else None))
+            cur_actual=actual_breakdown(monthly.get(m,[]))
+            cur_plan=plan_breakdown(cur,overrides.get(m,{}))
+            nextp=future[0] if future else None
+            horizon_future=future[:horizon]
+            low=min(horizon_future,key=lambda f:f["cash"],default=None)
+            first_negative=next((f["month"] for f in horizon_future if f["cash"]<0),None)
+            _,selected_total=snapshot(db,account_cutoff)
+            selected_has_cash=any(a in selected_positions and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in selected_positions
+            # A selectable month has a direct URL, so chart and table drilldowns can share it.
+            month_options=sorted(set([m]+list(actual_months)+[f["month"] for f in history]+[f["month"] for f in future[:horizon]]))
             if area == "export":
                 saved = db.execute("select payload from settings where id=1").fetchone()
                 p = json.loads(saved[0]) if saved else {}
@@ -603,6 +661,10 @@ def register(app, path, types, coverage):
                 selected_positions=selected_positions,account_cutoff=account_cutoff,
                 history=history,start_forecast=start_forecast,month_forecast=month_forecast,dismissed=dismissed,has_cash=has_cash,income_kinds=INCOMES,
                 total=total,
+                steering=steering,cur_actual=cur_actual,cur_plan=cur_plan,nextp=nextp,low=low,
+                first_negative=first_negative,selected_total=selected_total,selected_has_cash=selected_has_cash,
+                month_options=month_options,horizon_future=horizon_future,
+                actual_as_of=max((x["d"] for x in data if not x["excluded"]),default=None),
                 cur=cur,
                 custom=overrides.get(m, {}),
                 standard=schedule(entries, m),
