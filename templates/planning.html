@@ -5,19 +5,19 @@
 <div class=scroll><table>{% for k,l in [('cash','Konten und Bargeld'),('invest','VIAC und weitere Anlagen'),('property','Immobilienwert'),('debt','Schulden · werden abgezogen'),('excluded','Separat · nicht mitgerechnet')] %}<tr><td>{{l}}</td><td>CHF {{tot[k]|chf}}</td></tr>{% endfor %}</table></div>
 {% else %}<p>Noch keine Salden. Bankexporte erneut einlesen oder unten einen ersten Stand erfassen.</p>{% endif %}
 <details open><summary>Einzelwerte und Stichtage · {{data|length}} Positionen</summary>
-<small>Nur erfasste Werte zählen. Pro Position gilt der jüngste Stand bis heute. Unterschiedliche Stichtage können Überträge doppelt abbilden. Kinderkonten und UBS Spar CA bleiben separat.</small>
+<small>Nur erfasste Werte zählen. Pro Position gilt der jüngste Stand bis heute. Unterschiedliche Stichtage können Überträge doppelt abbilden. Separat markierte Konten werden nicht mitgerechnet.</small>
 <div class=scroll><table><tr><th>Position</th><th>Stand</th><th>Quelle</th><th>CHF</th></tr>
-{% for a,(d,v,s) in data|dictsort %}<tr><td>{{a}} {{'· separat' if a in excluded else ''}}</td><td>{{d}}</td><td>{{s}}</td><td>{{v|chf}}</td></tr>{% endfor %}</table></div></details>
+{% for a,(d,v,s) in data|dictsort %}<tr><td>{{labels.get(a,a)}} {{'· separat' if a in excluded else ''}}</td><td>{{d}}</td><td>{{s}}</td><td>{{v|chf}}</td></tr>{% endfor %}</table></div></details>
 <h3>Stand erfassen oder korrigieren</h3>
 <form method=post class=grid><input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=action value=asset>
-<label>Position<select name=account required><option value="">Bitte wählen</option>{% for a in choices %}<option>{{a}}</option>{% endfor %}</select></label>
+<label>Position<select name=account required><option value="">Bitte wählen</option>{% for a in choices %}<option value="{{a}}">{{labels.get(a,a)}}</option>{% endfor %}</select></label>
 <label>Stichtag<input type=date name=date value="{{today}}" max="{{today}}" required></label>
 <label>Betrag in CHF<input type=number name=amount step=.01 required></label><button>Stand speichern</button></form>
 <small>Schulden positiv erfassen. Derselbe Stichtag ersetzt den Wert. Aufgelöste Positionen mit 0 abschliessen. <a href="/viac">Depots separat pflegen</a></small></section>
 <section id=vergleich><h2>Wie lange reicht das Kapital?</h2>
 {% if results %}
 <p>Start {{start}} mit <b>CHF {{opening.free|chf}}</b> aus Konten und Anlagen. Bewertungsstichtag {{cutoff}}.</p>
-{% if stale %}<aside>Mindestens ein Startwert ist über 62 Tage alt. Salden vor der Auswertung prüfen.</aside>{% endif %}<details><summary>Startwerte prüfen</summary>{% for a,(d,v,s) in base|dictsort %}{% if a not in excluded and a in choices[:-8]+['Bargeld','Weitere Anlagen','VIAC A','VIAC B'] %}<p>{{a}} · {{d}} · CHF {{v|chf}}</p>{% endif %}{% endfor %}</details>
+{% if stale %}<aside>Mindestens ein Startwert ist über 62 Tage alt. Salden vor der Auswertung prüfen.</aside>{% endif %}<details><summary>Startwerte prüfen</summary>{% for a,(d,v,s) in base|dictsort %}{% if a not in excluded and a in choices+['Bargeld','Weitere Anlagen','VIAC A','VIAC B'] %}<p>{{labels.get(a,a)}} · {{d}} · CHF {{v|chf}}</p>{% endif %}{% endfor %}</details>
 <div class=grid>{% for r in results %}<section><b style="color:{{'var(--green)' if loop.first else 'var(--orange)'}}">Partner B · {{r.label}}</b>
 <strong>{{'Lücke ab '+r.gap if r.gap else 'Gedeckt bis '+month(origin,p.years*12-1)}}</strong>
 <p>Monatssaldo bei PK-Beginn<br><b>CHF {{r.flow|chf}}</b></p>

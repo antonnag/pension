@@ -1,6 +1,8 @@
 import finance
 import os, sqlite3, secrets, hmac
 import planning
+import accounts as account_store
+import hashlib
 from datetime import date, timedelta
 from flask import Flask, request, render_template, redirect, flash, abort, session
 from imports import read, keyed, day, cents
@@ -15,22 +17,6 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Strict",
 )
 path = os.getenv("DB_PATH", "/data/retirement.db")
-accounts = [
-    "UBS Privat A",
-    "UBS Privat B",
-    "UBS Spar A",
-    "UBS Spar B",
-    "UBS Spar CA",
-    "Raiffeisen Privat B",
-    "Raiffeisen Spar",
-    "Raiffeisen Kind 1",
-    "Raiffeisen Kind 2",
-    "ZKB Privat A",
-    "ZKB Privat B",
-    "ZKB Spar A",
-    "ZKB Spar B",
-    "Swisscard Haushalt",
-]
 types = [
     "Offen",
     "Lebensunterhalt",
@@ -41,6 +27,8 @@ types = [
     "Übertrag",
     "Kartenabrechnung",
     "Anlage",
+    "Sonstige Ausgaben",
+    "Sonstige Gutschrift",
 ]
 with sqlite3.connect(path) as db:
     db.executescript("""
@@ -50,7 +38,9 @@ with sqlite3.connect(path) as db:
     create table if not exists mapping(ac primary key,iban unique);
     """)
 
-planning.register(app, path, accounts)
+    account_store.init(db)
+
+planning.register(app, path)
 
 
 @app.template_filter("chf")
@@ -100,53 +90,48 @@ def coverage(db, ac):
     )
 
 
-def upload(db, f, ac):
+def upload(db, f, choice='', label=''):
     data = f.read()
-    bank, fmt, rows, periods, iban = read(data)
-    if bank != ac.split()[0]:
-        raise ValueError("Bank und Konto passen nicht zusammen.")
-    if iban:
-        db.execute("insert or ignore into mapping values(?,?)", (ac, iban))
-        if not db.execute(
-            "select 1 from mapping where ac=? and iban=?", (ac, iban)
-        ).fetchone():
-            raise ValueError("IBAN bereits anders zugeordnet.")
+    bank, fmt, rows, periods, identity = read(data)
+    ac=account_store.resolve(db,bank,identity,rows,choice,label)
+    digest=hashlib.sha256(data).hexdigest()
+    # Coverage may be corrected even when the file itself was imported before.
+    manual_period=False
     if not periods and (request.form.get("start") or request.form.get("end")):
-        periods = [(day(request.form["start"]), day(request.form["end"]))]
-        if any(not periods[0][0] <= r[0] <= periods[0][1] for r in rows):
+        manual_period=True
+        if not request.form.get("start") or not request.form.get("end"):
+            raise ValueError("Exportzeitraum vollständig angeben.")
+        periods=[(day(request.form["start"]),day(request.form["end"]))]
+    for a,b in periods:
+        if a>b or (manual_period and any(not a<=r[0]<=b for r in rows)):
             raise ValueError("Zeitraum passt nicht zu den Buchungen.")
-    if len(rows) >= 1000 and bank in ("UBS", "ZKB"):
+    if len(rows)>=1000 and bank in ("UBS","ZKB"):
         raise ValueError("Bitte Export aufteilen, mögliche Kürzung.")
-    n = 0
-    for uid, d, v, t, c in keyed(rows):
-        kind = "Lebensunterhalt" if bank == "Swisscard" else "Offen"
-        if bank != "Swisscard" and "SWISSCARD" in t.upper() and v < 0:
-            kind = "Kartenabrechnung"
-        rule = db.execute(
-            "select kind from rules where merchant=? and sign=?",
-            (finance.merchant(t), int(v > 0)),
-        ).fetchone()
-        if rule:
-            kind = rule[0]
-        old = db.execute(
-            "select d,v from tx where ac=? and uid=?", (ac, uid)
-        ).fetchone()
-        if old and old != (d, v):
-            raise ValueError("Widersprüchliche Referenz")
-        n += db.execute(
-            "insert or ignore into tx values(?,?,?,?,?,?,?)",
-            (ac, uid, d, v, t, c, kind),
-        ).rowcount
-    for a, b in periods or [(None, None)]:
-        db.execute(
-            "insert into batch(ac,fmt,a,b,n) values(?,?,?,?,?)", (ac, fmt, a, b, n)
-        )
-    if bank != "Swisscard" and not planning.capture(db, ac, rows, data, bank):
-        flash("Kein eindeutiger Schlusssaldo für " + ac + " – bitte manuell ergänzen.")
-    return f"{fmt} · {n} neu, {len(rows)-n} bereits vorhanden"
+    before={x["d"][:7] for x in finance.rows_for_actual(db)}
+    n=0
+    for uid,d,v,t,c in keyed(rows):
+        kind,reason=finance.auto_kind(bank,t,v)
+        rule=db.execute("select kind from rules where merchant=? and sign=?",
+                        (finance.merchant(t),int(v>0))).fetchone()
+        if rule: kind,reason=rule[0],""
+        old=db.execute("select d,v from tx where ac=? and uid=?",(ac,uid)).fetchone()
+        if old and tuple(old)!=(d,v): raise ValueError("Widersprüchliche Referenz")
+        inserted=db.execute("insert or ignore into tx values(?,?,?,?,?,?,?)",(ac,uid,d,v,t,c,kind)).rowcount
+        n+=inserted
+        if inserted:
+            db.execute("insert into tx_flags values(?,?,?)",(ac,uid,reason))
+    db.execute("insert or ignore into import_files values(?,?)",(ac,digest))
+    for a,b in periods or [(None,None)]:
+        if not db.execute("select 1 from batch where ac=? and fmt=? and a is ? and b is ?",(ac,fmt,a,b)).fetchone():
+            db.execute("insert into batch(ac,fmt,a,b,n) values(?,?,?,?,?)",(ac,fmt,a,b,n))
+    if bank!="Swisscard" and not planning.capture(db,ac,rows,data,bank):
+        flash("Kein eindeutiger Schlusssaldo – bitte manuell ergänzen.")
+    finance.reconcile(db)
+    finance.freeze_months(db,before)
+    return f'{account_store.registry(db)[ac]["label"]} · {fmt} · {n} neu, {len(rows)-n} bereits vorhanden'
 
 
-finance.register(app, path, accounts, types, coverage)
+finance.register(app, path, types, coverage)
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -174,13 +159,23 @@ def home():
             r = request.form
             try:
                 if action == "import":
-                    ac = r["account"]
-                    if ac not in accounts:
-                        abort(400)
-                    results = [
-                        upload(db, f, ac) for f in request.files.getlist("files")
-                    ]
+                    files=request.files.getlist("files")
+                    if not files or not files[0].filename: raise ValueError("Datei auswählen.")
+                    choice=r.get("account","")
+                    if choice=="new" and len(files)>1:
+                        raise ValueError("Neue Konten ohne ID jeweils einzeln importieren.")
+                    db.execute("begin immediate")
+                    results=[upload(db,f,choice,r.get("label","")) for f in files]
                     flash(" / ".join(results))
+                elif action == "reset_imports":
+                    if r.get("confirm")!="IMPORT RESET": raise ValueError("Bestätigung fehlt.")
+                    from datetime import datetime, timezone
+                    backup=path+".before-import-reset-"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+                    fd=os.open(backup,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+                    os.close(fd)
+                    with sqlite3.connect(backup) as dest: db.backup(dest)
+                    account_store.reset_imports(db)
+                    flash("Importdaten zurückgesetzt. Sicherung auf dem NAS erstellt.")
                 elif action == "viac":
                     if r["partner"] not in ["A", "B"] or cents(r["value"]) < 0:
                         abort(400)
@@ -212,6 +207,6 @@ def home():
                     )
                 )
             return redirect(
-                {"import": "/imports", "viac": "/viac"}.get(action, "/transactions")
+                {"import": "/imports", "reset_imports":"/imports", "viac": "/viac"}.get(action, "/transactions")
             )
         return redirect("/steering")

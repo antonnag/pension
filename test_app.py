@@ -22,7 +22,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(c.post('/',data=dict(action='login',csrf=token,password=os.environ['APP_PASSWORD']),follow_redirects=True).status_code,200)
         with c.session_transaction() as s: token=s['csrf']
         for _ in range(2):
-            resp=c.post('/',data=dict(csrf=token,action='import',account='Raiffeisen Privat B',start='2026-01-01',end='2026-02-28',files=(io.BytesIO(b'IBAN;Booked At;Text;Credit/Debit Amount;Balance\nXX;2026-01-02;Test;-2;50\nXX;2026-01-02;Test;-2;48'),'demo.csv')),follow_redirects=True)
+            resp=c.post('/',data=dict(csrf=token,action='import',account='',start='2026-01-01',end='2026-02-28',files=(io.BytesIO(b'IBAN;Booked At;Text;Credit/Debit Amount;Balance\nXX;2026-01-02;Test;-2;50\nXX;2026-01-02;Test;-2;48'),'demo.csv')),follow_redirects=True)
             self.assertIn(b'2026-03-01',resp.data)
         with sqlite3.connect(path) as db:
             self.assertEqual(db.execute('select count(*) from tx').fetchone()[0],2)

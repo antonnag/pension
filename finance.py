@@ -1,12 +1,13 @@
 """Local financial controls. Monetary storage and calculations in CHF cents."""
 
-import json, re, sqlite3, secrets
+import json, re, sqlite3, secrets, hashlib
 from collections import defaultdict
 from datetime import date, timedelta, datetime, timezone
 from statistics import median
 from flask import request, session, redirect, abort, render_template, flash, Response
 from imports import cents, day
 from planning import snapshot, project, EXCLUDED
+from accounts import registry, excluded
 
 SCHEMA = """
 create table if not exists rules(merchant text,sign integer,kind text,primary key(merchant,sign));
@@ -17,7 +18,7 @@ create table if not exists audit(id integer primary key,stamp text,ip text,route
 create index if not exists tx_date on tx(d);
 """
 NAV = {
-    "steering": "Steering",
+    "steering": "Dashboard",
     "transactions": "Transaktionen",
     "review": "Review",
     "budget": "Budget",
@@ -29,7 +30,9 @@ NAV = {
     "logs": "Logs",
     "export": "Export",
 }
-KINDS = ["Lebensunterhalt", "Fixkosten", "Steuern", "Ferien", "Einkommen"]
+EXPENSES = ["Lebensunterhalt", "Fixkosten", "Steuern", "Ferien", "Sonstige Ausgaben"]
+INCOMES = ["Einkommen", "Sonstige Gutschrift"]
+KINDS = EXPENSES + INCOMES
 
 
 def ym(s):
@@ -59,84 +62,106 @@ def merchant(t):
 def suggest(t):
     if "SWISSCARD" in t and "EINKAUF" not in t:
         return "Kartenabrechnung"
-    if re.search("VORSORGEKONTO|VIAC|AMORTISATION", t):
+    if re.search(r"VORSORGEKONTO|VIAC|AMORTISATION|WERTSCHRIFTENKAUF|ETF.KAUF",t):
         return "Anlage"
-    if re.search("STEUERAMT|STEUERN", t):
+    if re.search(r"STEUERAMT|STEUER(N|ZAHLUNG|RECHNUNG)?\b|GEMEINDE.*STEUER",t):
         return "Steuern"
-    if re.search("HELSANA|LEASING|VERSICHERUNG|MIETZINS", t):
+    if re.search(r"HELSANA|LEASING|VERSICHERUNG|MIETZINS|SWISSCOM|SUNRISE|KRANKENKASSE|SERAFE|AXA|MOBILIAR|ALLIANZ",t):
         return "Fixkosten"
-    if re.search("MIGROS|LIDL|ALDI|DENNER|COOP |TANKSTELLE", t):
+    if re.search(r"MIGROS|LIDL|ALDI|DENNER|COOP|TANKSTELLE",t):
         return "Lebensunterhalt"
-    if re.search("ÜBERTRAG|KONTOÜBERTRAG", t):
+    if re.search(r"KONTOÜBERTRAG|KONTOUEBERTRAG|EIGENÜBERTRAG|EIGENUEBERTRAG|INTERNER ÜBERTRAG",t):
         return "Übertrag"
     return "Offen"
 
+def auto_kind(bank,text,v):
+    t=text.upper()
+    if bank=="Swisscard":
+        return ("Lebensunterhalt","") # refunds reduce card spending
+    k=suggest(t)
+    if k in ("Übertrag","Kartenabrechnung","Anlage"): return k,""
+    if v>0:
+        if re.search(r"\b(AHV|IV-RENTE|ALTERSRENTE|PENSIONSKASSE|PENSIONSRENTE|LOHN|SALÄR|SALARY|RENTEN|RENTENZAHLUNG|AUSGLEICHSKASSE)\b",t) and not re.search(r"KAPITAL|AUSZAHLUNG FREIZÜGIGKEIT",t):
+            return "Einkommen",""
+        return "Sonstige Gutschrift","Gutschrift prüfen (Einkommen, Rückerstattung oder Kapital)"
+    if k!="Offen": return k,""
+    return "Sonstige Ausgaben","Kategorie prüfen"
 
 def rows(db):
-    result = []
-    groups = defaultdict(list)
-    for x in db.execute("select rowid as id,* from tx order by d desc,rowid desc"):
-        x = dict(x)
-        x["key"] = merchant(x["t"])
-        x["hint"] = suggest(x["t"].upper())
-        x["pair"] = None
-        if (
-            x["kind"] == "Offen"
-            and x["v"]
-            and not x["ac"].startswith("Swisscard")
-            and x["ac"] not in EXCLUDED
-        ):
+    result=[]; groups=defaultdict(list)
+    reg=registry(db); sep=excluded(db)
+    cursor=db.cursor(); cursor.row_factory=sqlite3.Row
+    for item in cursor.execute("""select t.rowid as id,t.*,f.reason,f.uid as auto_uid
+                from tx t left join tx_flags f on f.ac=t.ac and f.uid=t.uid order by t.d desc,t.rowid desc"""):
+        x=dict(item)
+        x.update(key=merchant(x["t"]),hint=suggest(x["t"].upper()),pair=None,
+                 label=reg.get(x["ac"],{}).get("label",x["ac"]),excluded=x["ac"] in sep)
+        if x["v"] and (x["kind"]=="Offen" or x["auto_uid"] is not None) and not x["ac"].startswith("Swisscard") and x["kind"] not in ("Kartenabrechnung","Anlage"):
             groups[x["v"]].append(x)
         result.append(x)
     for group in list(groups.values()):
         for x in group:
-            match = [
-                y
-                for y in groups.get(-x["v"], [])
-                if y["ac"] != x["ac"]
-                and abs((date.fromisoformat(y["d"]) - date.fromisoformat(x["d"])).days)
-                <= 3
-            ]
-            if len(match) == 1:
-                x["pair"] = match[0]["id"]
-    byid = {x["id"]: x for x in result}
+            match=[y for y in groups.get(-x["v"],[]) if y["ac"]!=x["ac"] and abs((date.fromisoformat(y["d"])-date.fromisoformat(x["d"])).days)<=3]
+            if len(match)==1: x["pair"]=match[0]["id"]
+    byid={x["id"]:x for x in result}
     for x in result:
-        other = byid.get(x["pair"])
-        if other and other["pair"] == x["id"]:
-            x["counter"] = other["ac"] + " · " + other["d"]
-        else:
-            x["pair"] = None
+        other=byid.get(x["pair"])
+        if other and other["pair"]==x["id"] and not (x["kind"]==other["kind"]=="Übertrag"):
+            x["counter"]=other["label"]+" · "+other["d"]
+            x["reason"]=x.get("reason") or "Möglicher interner Übertrag"
+        else: x["pair"]=None
     return result
 
+def reconcile(db):
+    data=rows(db); byid={x["id"]:x for x in data}; reg=registry(db)
+    for x in data:
+        y=byid.get(x["pair"])
+        if not y or not x["auto_uid"] or not y["auto_uid"]: continue
+        # Only auto-accept pairs supported by an account identifier or explicit transfer description.
+        def links(a,b):
+            identity=reg.get(b["ac"],{}).get("identity")
+            return bool(identity and len(identity)>=10 and identity in re.sub(r'[^A-Z0-9]','',a["t"].upper()))
+        if links(x,y) or links(y,x) or x["kind"]=="Übertrag" or y["kind"]=="Übertrag":
+            for z in (x,y):
+                db.execute("update tx set kind='Übertrag' where rowid=?",(z["id"],))
+                db.execute("update tx_flags set reason='' where ac=? and uid=?",(z["ac"],z["uid"]))
+
+def rows_for_actual(db):
+    return [x for x in rows(db) if not x["excluded"] and x["v"] and x["kind"] in KINDS]
 
 def recurring(data):
-    groups = defaultdict(list)
+    groups=defaultdict(list)
     for x in data:
-        if x["ac"] in EXCLUDED or x["v"] >= 0 or x["kind"] not in KINDS[:4] + ["Offen"]:
+        if x.get("excluded",x["ac"] in EXCLUDED) or x.get("pair") or not x["v"] or x["kind"] not in KINDS+["Offen"]:
             continue
-        groups[x["key"], -x["v"]].append(x)
-    found = []
-    for (label, v), group in groups.items():
-        dates = sorted({date.fromisoformat(x["d"]) for x in group})
-        if len(dates) < 3:
-            continue
-        gaps = [(b - a).days for a, b in zip(dates, dates[1:])]
-        for step in [1, 3, 6, 12]:
-            if sum(abs(d - 30.44 * step) <= 7 for d in gaps) >= max(2, 0.7 * len(gaps)):
-                x = group[0]
-                k = x["kind"] if x["kind"] != "Offen" else x["hint"]
-                found.append(
-                    dict(
-                        label=label,
-                        amount=v,
-                        step=step,
-                        last=x["d"],
-                        count=len(dates),
-                        kind=k if k in KINDS[:4] else "Fixkosten",
-                    )
-                )
-                break
-    return found
+        if x["v"]<0 and x["kind"] in ("Lebensunterhalt","Ferien"): continue
+        groups[x["ac"],x["key"],x["v"]>0].append(x)
+    found=[]
+    for (ac,label,positive),group in groups.items():
+        group=sorted(group,key=lambda x:x["d"])
+        # one occurrence per month, no frequent discretionary spending
+        months={x["d"][:7] for x in group}
+        if len(months)<2 or len(group)!=len(months): continue
+        recent=group[-min(len(group),6):]
+        amount=round(median(abs(x["v"]) for x in recent))
+        if amount<=0 or any(abs(abs(x["v"])-amount)>max(500,amount*.15) for x in recent):continue
+        dates=[date.fromisoformat(x["d"]) for x in group]
+        gaps=[(b-a).days for a,b in zip(dates,dates[1:])]
+        for step in [1,3,6,12]:
+            # two recent monthly/quarterly dates are enough for a suggestion, never automatic planning
+            if sum(abs(d-30.44*step)<=9 for d in gaps)<max(1,.7*len(gaps)):continue
+            x=group[-1]
+            k="Einkommen" if positive else (x["kind"] if x["kind"] in EXPENSES else "Fixkosten")
+            if k=="Sonstige Ausgaben": k="Fixkosten"
+            next_month=shift(x["d"][:7],step)
+            current=date.today().strftime("%Y-%m")
+            stale=next_month<shift(current,-step)
+            while next_month<current: next_month=shift(next_month,step)
+            key=hashlib.sha256(repr((ac,label,positive,step)).encode()).hexdigest()
+            found.append(dict(key=key,account=x.get("label",ac),label=label,amount=amount,step=step,
+                first=next_month,last=x["d"],count=len(dates),kind=k,next=next_month,stale=stale))
+            break
+    return sorted(found,key=lambda p:(p["kind"]!="Einkommen",-p["amount"],p["label"]))
 
 
 def schedule(entries, m):
@@ -184,17 +209,16 @@ def calc(data, entries, positions, loans, m, overrides=None):
     pending = 0
     n = 0
     for x in data:
-        if x["d"][:7] != m or x["ac"] in EXCLUDED:
+        if x["d"][:7] != m or x.get("excluded",x["ac"] in EXCLUDED):
             continue
-        n += 1
-        k = x["kind"]
-        if k == "Offen":
-            pending += 1
-        elif k in actual:
-            actual[k] += x["v"] if k == "Einkommen" else -x["v"]
+        k=x["kind"]
+        if k=="Offen" or x.get("reason"): pending+=1
+        if k in actual and x["v"]:
+            n+=1
+            actual[k]+=x["v"] if k in INCOMES else -x["v"]
 
     def cost(group):
-        return sum(group[k] for k in KINDS[:4])
+        return sum(group[k] for k in EXPENSES)
 
     return dict(
         month=m,
@@ -206,10 +230,25 @@ def calc(data, entries, positions, loans, m, overrides=None):
         repay=repay,
         costs=cost(plan),
         spent=cost(actual),
-        balance=actual["Einkommen"] - cost(actual),
-        flow=plan["Einkommen"] - cost(plan) - repay,
+        income=sum(actual[k] for k in INCOMES),
+        plan_income=sum(plan[k] for k in INCOMES),
+        balance=sum(actual[k] for k in INCOMES)-cost(actual),
+        flow=sum(plan[k] for k in INCOMES)-cost(plan)-repay,
     )
 
+
+def freeze_months(db,before):
+    c=db.cursor(); c.row_factory=sqlite3.Row
+    entries=list(c.execute("select * from entries"))
+    loans=list(c.execute("select * from mortgages"))
+    overrides=defaultdict(dict)
+    for m,k,v in c.execute("select * from overrides"): overrides[m][k]=v
+    for m in {x["d"][:7] for x in rows_for_actual(db)}-before:
+        active=any(e["first"]<=m<=e["last"] and (index(m)-index(e["first"]))%e["step"]==0 for e in entries)
+        if active or overrides.get(m) or loans:
+            positions,_=snapshot(db,date.today().isoformat())
+            f=calc([],entries,positions,loans,m,overrides)
+            db.execute("insert or ignore into month_baseline values(?,?)",(m,json.dumps(dict(plan=f["plan"],costs=f["costs"],plan_income=f["plan_income"],flow=f["flow"],interest=f["interest"],repay=f["repay"],planned_positions=[dict(e) for e in entries if e["first"]<=m<=e["last"] and (index(m)-index(e["first"]))%e["step"]==0]))))
 
 def change(db, r, data, types):
     action = r["action"]
@@ -220,31 +259,42 @@ def change(db, r, data, types):
         if action == "pair":
             if not x["pair"] or x["pair"] != int(r["pair"]):
                 raise ValueError
-            db.execute(
-                "update tx set kind='Übertrag' where rowid in (?,?)",
-                (x["id"], x["pair"]),
-            )
+            db.execute("update tx set kind='Übertrag' where rowid in (?,?)",(x["id"],x["pair"]))
+            db.execute("delete from tx_flags where (ac,uid) in (select ac,uid from tx where rowid in (?,?))",(x["id"],x["pair"]))
         else:
             k = r["kind"]
             if k not in types:
                 raise ValueError
             db.execute("update tx set kind=? where rowid=?", (k, x["id"]))
+            db.execute("delete from tx_flags where ac=? and uid=?",(x["ac"],x["uid"]))
             if r.get("learn") and k != "Offen":
                 sign = int(x["v"] > 0)
                 db.execute(
                     "insert or replace into rules values(?,?,?)", (x["key"], sign, k)
                 )
                 db.executemany(
-                    "update tx set kind=? where rowid=? and kind='Offen'",
+                    "update tx set kind=? where rowid=? and (kind='Offen' or exists(select 1 from tx_flags f where f.ac=tx.ac and f.uid=tx.uid))",
                     [
                         (k, y["id"])
                         for y in data
                         if y["key"] == x["key"] and (y["v"] > 0) == sign
                     ],
                 )
+                db.executemany("delete from tx_flags where ac=? and uid=?",
+                    [(y["ac"],y["uid"]) for y in data if y["key"]==x["key"] and (y["v"]>0)==sign])
+    elif action == "account":
+        a=r["ac"]; label=r["label"].strip()
+        if a not in registry(db) or not label or len(label)>100: raise ValueError()
+        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(bool(r.get("included"))),a))
+    elif action == "dismiss":
+        if r["key"] not in {x["key"] for x in recurring(data)}: raise ValueError()
+        db.execute("insert or replace into recurring_reviews values(?,'dismissed',null)",(r["key"],))
+    elif action == "restore":
+        db.execute("delete from recurring_reviews where key=? and status='dismissed'",(r["key"],))
     elif action == "forget":
         db.execute("delete from rules where rowid=?", (int(r["id"]),))
     elif action == "remove":
+        db.execute("delete from recurring_reviews where entry_id=?",(int(r["id"]),))
         db.execute("delete from entries where id=?", (int(r["id"]),))
     elif action == "entry":
         a = ym(r["first"])
@@ -263,6 +313,9 @@ def change(db, r, data, types):
         ):
             raise ValueError
         vals = (label, k, v, a, b, step)
+        key=r.get("pattern")
+        if key and (key not in {x["key"] for x in recurring(data)} or db.execute("select 1 from recurring_reviews where key=?",(key,)).fetchone()):
+            raise ValueError()
         if r.get("id"):
             db.execute(
                 "update entries set label=?,kind=?,amount=?,first=?,last=?,step=? where id=?",
@@ -274,10 +327,8 @@ def change(db, r, data, types):
                 vals,
             ).fetchone():
                 raise ValueError
-            db.execute(
-                "insert into entries(label,kind,amount,first,last,step) values(?,?,?,?,?,?)",
-                vals,
-            )
+            cursor=db.execute("insert into entries(label,kind,amount,first,last,step) values(?,?,?,?,?,?)",vals)
+            if key: db.execute("insert into recurring_reviews values(?,'active',?)",(key,cursor.lastrowid))
     elif action == "override":
         m = ym(r["month"])
         for k in KINDS:
@@ -318,7 +369,7 @@ def change(db, r, data, types):
         abort(400)
 
 
-def register(app, path, accounts, types, coverage):
+def register(app, path, types, coverage):
     with sqlite3.connect(path) as db:
         db.executescript(SCHEMA)
 
@@ -352,7 +403,7 @@ def register(app, path, accounts, types, coverage):
                 "remove",
                 "forget",
                 "stoploan",
-                "category",
+                "category","account","dismiss","restore","reset_imports",
             ):
                 action = ""
             try:
@@ -385,6 +436,10 @@ def register(app, path, accounts, types, coverage):
         with sqlite3.connect(path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             data = rows(db)
+            reg=registry(db)
+            accounts=list(reg)
+            labels={a:r["label"] for a,r in reg.items()}
+            separate=excluded(db)
             if request.method == "POST":
                 if request.form.get("csrf") != session["csrf"]:
                     abort(403)
@@ -394,9 +449,7 @@ def register(app, path, accounts, types, coverage):
                     flash("Gespeichert.")
                 except (ValueError, ArithmeticError, OverflowError):
                     db.rollback()
-                    flash(
-                        "Nicht gespeichert. Eingaben oder doppelte Planposition prüfen."
-                    )
+                    flash("Nicht gespeichert. Eingaben oder doppelte Planposition prüfen.")
                 return redirect(request.full_path.rstrip("?"))
             today = date.today().isoformat()
             args = request.args
@@ -404,9 +457,7 @@ def register(app, path, accounts, types, coverage):
                 m = ym(
                     args.get("month")
                     or (
-                        data[0]["d"][:7]
-                        if data and area in ("steering", "budget")
-                        else today[:7]
+                        today[:7]
                     )
                 )
                 horizon = int(args.get("months", "36"))
@@ -428,21 +479,46 @@ def register(app, path, accounts, types, coverage):
             for x in data:
                 monthly[x["d"][:7]].append(x)
 
+            baselines={x["m"]:json.loads(x["payload"]) for x in db.execute("select * from month_baseline")}
+            actual_months={x["d"][:7] for x in data if not x["excluded"] and x["v"] and x["kind"] in KINDS}
+            latest_actual=max(actual_months,default=None)
+            start_forecast=max(today[:7],shift(latest_actual,1)) if latest_actual else today[:7]
             def period(s):
-                return calc(monthly.get(s, []), entries, positions, loans, s, overrides)
-
-            cur = period(m)
-            patterns = (
-                recurring(data) if area in ("forecast", "review", "export") else []
-            )
-            future = []
-            cash = total["cash"]
-            if area in ("forecast", "export", "steering"):
-                start = m if area == "forecast" else shift(today[:7], 1)
-                for i in range(horizon):
-                    f = period(shift(start, i))
-                    cash += f["flow"]
-                    future.append(dict(**f, cash=cash))
+                # Use balances dated at or before each historic month end, not today's balances.
+                cutoff=min(today,(date.fromisoformat(shift(s,1)+"-01")-timedelta(days=1)).isoformat())
+                pos,_=snapshot(db,cutoff)
+                f=calc(monthly.get(s,[]),entries,pos,loans,s,overrides)
+                if s in baselines and s in actual_months: f.update(baselines[s])
+                f["frozen"]=s in baselines and s in actual_months
+                f["status"]="Actual" if s in actual_months else ("Keine Daten" if s<today[:7] else "Forecast")
+                f["partial"]=s==today[:7] and f["status"]=="Actual"
+                f.setdefault("planned_positions",[e for e in entries if e["first"]<=s<=e["last"] and (index(s)-index(e["first"]))%e["step"]==0])
+                return f
+            cur=period(m)
+            reviewed={x["key"]:x["status"] for x in db.execute("select * from recurring_reviews")}
+            suggestions=recurring(data) if area in ("forecast","review","export") else []
+            patterns=[p for p in suggestions if p["key"] not in reviewed]
+            dismissed=[p for p in suggestions if reviewed.get(p["key"])=="dismissed"]
+            cash=total["cash"]
+            future=[]
+            # Always anchor projection to the first month after actuals (not the selected history month).
+            for i in range(max(horizon,min(720,max(0,index(m)-index(start_forecast))+1)) if area in ("forecast","steering","export","budget") else 0):
+                f=period(shift(start_forecast,i))
+                cash+=f["flow"]
+                future.append(dict(f,cash=cash))
+            history=[]
+            for i in range(12):
+                h=shift(today[:7],i-11)
+                f=period(h)
+                cutoff=min(today,(date.fromisoformat(shift(h,1)+"-01")-timedelta(days=1)).isoformat())
+                _,t=snapshot(db,cutoff)
+                f["cash"]=t["cash"]
+                f["has_cash"]=bool(snapshot(db,cutoff)[0])
+                history.append(f)
+            account_cutoff=min(today,(date.fromisoformat(shift(m,1)+"-01")-timedelta(days=1)).isoformat())
+            selected_positions,_=snapshot(db,account_cutoff)
+            has_cash=any(a in positions and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
+            month_forecast=next((x for x in future if x["month"]==m),None)
             if area == "export":
                 saved = db.execute("select payload from settings where id=1").fetchone()
                 p = json.loads(saved[0]) if saved else {}
@@ -465,6 +541,7 @@ def register(app, path, accounts, types, coverage):
                     units="CHF cents; rate, next_rate, active_rate, infl in basis points; VIAC perf as entered (%)",
                     position_fields=["date", "value_cents", "source"],
                     positions=positions,
+                    account_labels=labels,
                     totals=total,
                     viac=table("select * from vi order by d"),
                     mortgages=loans,
@@ -475,10 +552,10 @@ def register(app, path, accounts, types, coverage):
                         for a, b, c, d, e, g in [coverage(db, ac) for ac in accounts]
                     ],
                     history=[period(s) for s in sorted(set(x["d"][:7] for x in data))],
-                    forecast=future,
+                    forecast=[dict(f,cash=f["cash"] if has_cash else None) for f in future],
                     retirement=p,
                     scenarios=scenarios,
-                    notes="Open entries excluded. Missing data is not zero. Separate short-term and retirement models. Negative projection values are shortfalls.",
+                    notes="Open legacy entries excluded. Auto categories may need review; possible unconfirmed transfers can affect gross totals. Missing data is not zero. Historical plans only frozen when present at first import. Separate short-term and retirement models.",
                 )
                 return Response(
                     json.dumps(payload, ensure_ascii=False, indent=2, default=str),
@@ -499,7 +576,7 @@ def register(app, path, accounts, types, coverage):
                 filtered = [
                     x
                     for x in data
-                    if (area != "review" or x["kind"] == "Offen")
+                    if (area != "review" or x["kind"] == "Offen" or x.get("reason"))
                     and (not args.get("ac") or x["ac"] == args["ac"])
                     and (not args.get("kind") or x["kind"] == args["kind"])
                     and args.get("q", "").casefold()
@@ -509,7 +586,7 @@ def register(app, path, accounts, types, coverage):
                 ]
                 page = min(page, max(1, (len(filtered) + 49) // 50))
             selected = [
-                x for x in filtered if x["ac"] not in EXCLUDED and x["kind"] in KINDS
+                x for x in filtered if not x["excluded"] and x["kind"] in KINDS
             ]
             return render_template(
                 "finance.html",
@@ -522,13 +599,15 @@ def register(app, path, accounts, types, coverage):
                 m=m,
                 types=types,
                 kinds=KINDS,
-                accounts=accounts,
+                accounts=accounts,registry=reg,labels=labels,separate=separate,
+                selected_positions=selected_positions,account_cutoff=account_cutoff,
+                history=history,start_forecast=start_forecast,month_forecast=month_forecast,dismissed=dismissed,has_cash=has_cash,income_kinds=INCOMES,
                 total=total,
                 cur=cur,
                 custom=overrides.get(m, {}),
                 standard=schedule(entries, m),
                 oldest=min(
-                    (v[0] for a, v in positions.items() if a not in EXCLUDED),
+                    (v[0] for a, v in positions.items() if a not in separate),
                     default=None,
                 ),
                 stale_before=(date.today() - timedelta(days=62)).isoformat(),
@@ -557,7 +636,7 @@ def register(app, path, accounts, types, coverage):
                     for k, v in args.items()
                     if k in ("q", "ac", "from", "to", "kind", "min", "max")
                 },
-                missing=sum(x["kind"] == "Offen" for x in data),
+                missing=sum(x["kind"] == "Offen" or bool(x.get("reason")) for x in data),
                 coverage=[coverage(db, a) for a in accounts],
                 vi=db.execute("select * from vi order by d desc").fetchall(),
             )

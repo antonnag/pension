@@ -3,7 +3,8 @@ import json
 import sqlite3
 from datetime import date,timedelta
 from flask import request,session,abort,redirect,render_template,flash
-from imports import cents,day
+from imports import cents,day,csv_meta,decode
+from accounts import registry,excluded
 
 EXCLUDED={'Raiffeisen Kind 1','Raiffeisen Kind 2','UBS Spar CA'}
 OTHER=['Bargeld','Weitere Anlagen','Säule 3a A','Säule 3a B','Immobilie','Hypothek A','Hypothek B','Weitere Schulden']
@@ -15,36 +16,36 @@ create table if not exists settings(id integer primary key, payload text);
 """
 
 def capture(db,ac,rows,data,bank):
-    balances=[r for r in rows if r[-1] is not None]
-    if bank=='UBS':
-        import csv
-        meta={}
-        for line in data.decode('latin1').splitlines():
-            if line.startswith('Abschlussdatum;'):break
-            fields=next(csv.reader([line],delimiter=';'))
-            if len(fields)>1:meta[fields[0].strip().rstrip(':')]=fields[1].strip()
-        if meta.get('Schlusssaldo') and meta.get('Bis'):
-            balances=[(day(meta['Bis']),cents(meta['Schlusssaldo']))]
-    if not balances:return False
-    latest=max(x[0] for x in balances)
-    candidates=[x for x in balances if x[0]==latest]
-    if len(candidates)>1:
+    by_day={}
+    for r in rows:
+        if r[-1] is not None: by_day.setdefault(r[0],[]).append(r)
+    saved=False
+    for d,group in by_day.items():
         def valid(rs):
             return all(a[-1]+b[1]==b[-1] for a,b in zip(rs,rs[1:]))
-        orders=[seq for seq in (candidates,candidates[::-1]) if valid(seq)]
-        if len({seq[-1][-1] for seq in orders})!=1:return False
-        candidates=orders[0]
-    db.execute("insert into positions values(?,?,?,'Import') on conflict(ac,d) do update set v=excluded.v where positions.source='Import'",(ac,latest,candidates[-1][-1]))
-    return True
+        ends={seq[-1][-1] for seq in (group,group[::-1]) if valid(seq)}
+        if len(ends)==1:
+            db.execute("insert into positions values(?,?,?,'Import') on conflict(ac,d) do update set v=excluded.v where positions.source='Import'",(ac,d,ends.pop()))
+            saved=True
+    if bank=='UBS':
+        meta=csv_meta(decode(data))
+        if meta.get('Schlusssaldo') and meta.get('Bis'):
+            db.execute("insert into positions values(?,?,?,'Import') on conflict(ac,d) do update set v=excluded.v where positions.source='Import'",(ac,day(meta['Bis']),cents(meta['Schlusssaldo'])))
+            saved=True
+        if meta.get('Anfangssaldo') and meta.get('Von'):
+            d=(date.fromisoformat(day(meta['Von']))-timedelta(days=1)).isoformat()
+            db.execute("insert or ignore into positions values(?,?,?,'Import')",(ac,d,cents(meta['Anfangssaldo'])))
+    return saved
 
 def snapshot(db,asof):
     current={}
     for ac,d,v,source in db.execute("""select * from positions where d<=?
             union all select 'VIAC '||p,d,v,'Depot' from vi where d<=? order by 2""",(asof,asof)):
         current[ac]=(d,v,source)
+    separate=excluded(db)
     totals=dict(cash=0,invest=0,locked=0,property=0,debt=0,excluded=0)
     for ac,(_,v,_) in current.items():
-        k=('excluded' if ac in EXCLUDED else 'debt' if ac in DEBT else
+        k=('excluded' if ac in separate else 'debt' if ac in DEBT else
            'property' if ac=='Immobilie' else 'locked' if ac in LOCKED else
            'invest' if ac in ('VIAC A','VIAC B','Weitere Anlagen') else 'cash')
         totals[k]+=v
@@ -98,13 +99,16 @@ def project(p,t,capital=False):
         if (i+1)%12==0:points.append(cash+invest)
     return dict(points=points,gap=gap,reserve=reserve,flow=first,end=points[-1],label='Kapital' if capital else 'Rente')
 
-def register(app,path,accounts):
+def register(app,path):
     with sqlite3.connect(path) as db:db.executescript(SCHEMA)
-    choices=accounts[:-1]+OTHER
     @app.route('/planung',methods=['GET','POST'])
     def planning():
         if not session.get('ok'):return redirect('/')
         with sqlite3.connect(path) as db:
+            reg=registry(db)
+            choices=[a for a,r in reg.items() if r['bank']!='Swisscard']+OTHER
+            sep=excluded(db)
+            labels={a:r['label'] for a,r in reg.items()}
             if request.method=='POST':
                 r=request.form
                 if not session.get('csrf') or r.get('csrf')!=session['csrf']:abort(403)
@@ -138,6 +142,6 @@ def register(app,path,accounts):
             for s in results:
                 s['line']=' '.join(f'{12+696*i/p["years"]:.2f},{y(v)}' for i,v in enumerate(s['points']))
             nextmonth=(today.replace(day=28)+timedelta(days=4)).strftime('%Y-%m')
-            return render_template('planning.html',choices=choices,excluded=EXCLUDED,groups=GROUPS,
-                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in EXCLUDED|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
+            return render_template('planning.html',choices=choices,excluded=sep,labels=labels,groups=GROUPS,
+                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
                 start=p.get('start',nextmonth)[:7],zero=y(0),month=month,origin=start)

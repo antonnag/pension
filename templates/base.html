@@ -2,7 +2,7 @@
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('pension-theme')||'dark'}catch(e){}</script>
 <link rel=stylesheet href="/static/finance.css"></head><body>
 {% macro fields(action) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=action value="{{action}}">{% endmacro %}
-<header class=topbar><a class=brand href="/"><span class=brand-mark>AJ</span><span><strong>AJ PENSION</strong><small>HOUSEHOLD STEERING</small></span></a>
+<header class=topbar><a class=brand href="/"><span class=brand-mark>AJ</span><span><strong>AJ PENSION</strong><small>HOUSEHOLD STEERING · 0.4</small></span></a>
 {% if session.ok %}<nav class=nav>{% for key,name in nav.items() %}<a href="/{{key}}" class="{{'active' if request.path=='/'+key else ''}}" {{'download' if key=='export' else ''}}>{{name}}</a>{% endfor %}</nav>{% endif %}
 <button id=theme type=button></button>
 {% if session.ok %}<form method=post action="/">{{fields('logout')}}<button>Abmelden</button></form>{% endif %}</header>

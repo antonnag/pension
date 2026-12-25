@@ -27,7 +27,7 @@ class Planning(unittest.TestCase):
         c=app.test_client()
         self.assertEqual(c.get('/planung').status_code,302)
         with c.session_transaction() as s:s.update(ok=True,csrf='test')
-        c.post('/planung',data=dict(csrf='test',action='asset',account='UBS Privat A',date='2020-01-01',amount='2500'))
+        c.post('/planung',data=dict(csrf='test',action='asset',account='Bargeld',date='2020-01-01',amount='2500'))
         data=dict(self.p,csrf='test',action='plan',start='2030-01')
         r=c.post('/planung',data=data,follow_redirects=True)
         self.assertIn(b'Jahreswerte',r.data)

@@ -2,56 +2,87 @@
 {% macro kpi(name,v,note='',featured=false) %}
 <article class="kpi {{'featured' if featured}}"><div class=kpi-label>{{name}}</div><div class=kpi-value>{{v}}</div><div class=kpi-foot>{{note}}</div></article>
 {% endmacro %}
-{% macro options(values,selected) %}{% for k in values %}<option {{'selected' if selected==k}}>{{k}}</option>{% endfor %}{% endmacro %}
+{% macro options(values,selected) %}{% for k in values %}<option value="{{k}}" {{'selected' if selected==k}}>{{labels.get(k,k)}}</option>{% endfor %}{% endmacro %}
 {% macro entry(e={},edit=false) %}
-<form method=post>{{fields('entry')}}{% if edit %}<input type=hidden name=id value="{{e.id}}">{% endif %}
+<form method=post>{{fields('entry')}}{% if e.key %}<input type=hidden name=pattern value="{{e.key}}">{% endif %}{% if edit %}<input type=hidden name=id value="{{e.id}}">{% endif %}
 <label>Bezeichnung<input required name=label maxlength=300 value="{{e.label}}"></label>
 <label>Kategorie<select name=kind>{{options(kinds,e.kind)}}</select></label>
 <label>CHF je Termin<input type=number min=.01 step=.01 name=amount required value="{{e.amount/100 if e.amount else ''}}"></label>
 <label>Von<input required type=month name=first value="{{e.first or m}}"></label>
-<label>Bis · leer = einmalig<input type=month name=last value="{{e.last if edit else shift(m,11) if e else ''}}"></label>
-<label>Alle … Monate<select name=step>{{options([1,3,6,12],e.step)}}</select></label><button type=submit>{{'Ändern' if edit else 'Einplanen'}}</button></form>
+<label>Bis · leer = einmalig<input type=month name=last value="{{e.last if edit else shift(e.first,23) if e.key else ''}}"></label>
+<label>Alle … Monate<select name=step>{{options([1,3,6,12],e.step)}}</select></label><button type=submit>{{'Ändern' if edit else 'In Forecast übernehmen' if e.key else 'Einplanen'}}</button></form>
 {% endmacro %}
 {% macro timeline(series) %}
 {% set maxflow=series|map(attribute='flow')|map('abs')|max %}
 <div class=bars>{% for x in series %}<i title="{{x.month}} · CHF {{x.flow|chf}}" class="{{'loss' if x.flow<0}}" style="height:{{100*(x.flow|abs)/(maxflow or 1)}}%"></i>{% endfor %}</div>
 <div class=legend><small>{{series[0].month}}</small><small><span class=good>Überschuss</span> / <span class=bad>Fehlbetrag</span></small><small>{{series[-1].month}}</small></div>
 {% endmacro %}
+{% macro month_cards() %}
+<div class=kpi-grid>
+{{kpi('Monatssaldo Ist',cur.balance|chf if cur.n else '–',cur.status+(' · vorläufig' if cur.partial else ''),true)}}
+{{kpi('Einnahmen Ist',cur.income|chf if cur.n else '–','Soll · '+cur.plan_income|chf)}}
+{{kpi('Ausgaben Ist',cur.spent|chf if cur.n else '–','Soll · '+cur.costs|chf)}}
+{{kpi('Geplanter Geldfluss',cur.flow|chf,m)}}
+{{kpi('Liquidität heute',total.cash|chf if has_cash else '–','Bankkonten und Bargeld')}}
+</div>
+{% endmacro %}
+{% macro comparison() %}
+<section class=panel><div class=row><h2>Monatsdetail · {{m}}</h2><span class=pill>{{cur.status}}{{' · vorläufig' if cur.partial}}</span></div>
+<small>{{'Soll beim ersten relevanten Import gesichert.' if cur.frozen else 'Soll nach heutigen Planpositionen (kein historisch gesicherter Plan).'}} Fehlende Importe sind keine Null-Ausgaben. Automatisch kategorisierte, noch nicht bestätigte Überträge können die Bruttobeträge beeinflussen.</small>
+<div class=scroll><table><tr><th>Kategorie</th><th class=num>Soll</th><th class=num>Ist</th><th>Ist − Soll</th></tr>
+{% for k in kinds %}{% set diff=cur.actual[k]-cur.plan[k] %}<tr><td>{{k}}</td><td class=num>{{cur.plan[k]|chf}}</td><td class=num>{{cur.actual[k]|chf if cur.n else '–'}}</td><td class="{{'good' if (diff>=0 if k in income_kinds else diff<=0) else 'bad'}}">{{diff|chf if cur.n else '–'}}</td></tr>{% endfor %}
+<tr><th>Einnahmen</th><th>{{cur.plan_income|chf}}</th><th>{{cur.income|chf if cur.n else '–'}}</th><th></th></tr><tr><th>Ausgaben</th><th>{{cur.costs|chf}}</th><th>{{cur.spent|chf if cur.n else '–'}}</th><th></th></tr><tr><th>Geldfluss</th><th>{{cur.flow|chf}}</th><th>{{cur.balance|chf if cur.n else '–'}}</th><th></th></tr>
+</table></div>
+{% if cur.repay %}<small>Im Soll sind Amortisationen separat im Geldfluss berücksichtigt.</small>{% endif %}
+{% if cur.pending %}<p><a href="/review?from={{m}}-01&to={{endday}}">{{cur.pending}} Buchungen zur Kontrolle</a></p>{% endif %}
+<p><a href="/transactions?from={{m}}-01&to={{endday}}">Ist-Buchungen ansehen →</a></p>
+{% if cur.planned_positions %}<details open><summary>Geplante Positionen im Monat</summary><div class=scroll><table><tr><th>Position</th><th>Kategorie</th><th>CHF</th></tr>{% for e in cur.planned_positions %}<tr><td>{{e.label}}</td><td>{{e.kind}}</td><td>{{e.amount|chf}}</td></tr>{% endfor %}</table></div><small>Monats-Overrides und Hypothekarzinsen können die Kategoriesummen ersetzen bzw. ergänzen.</small></details>{% else %}<p>Keine einzelnen Planpositionen für diesen Monat.</p>{% endif %}
+</section>
+{% endmacro %}
+{% macro balances() %}
+<section class=panel><div class=row><h2>Konten und Salden</h2><span class=pill>Stichtag {{account_cutoff}}</span><a href="/imports">Konten verwalten →</a></div>
+{% if accounts %}<div class=account-grid>{% for a in accounts %}{% set r=registry[a] %}{% set p=selected_positions.get(a) %}<article class=account-card><div class=legend><small>{{r.bank}}</small><small>{{'Haushalt' if r.included else 'Separat'}}</small></div><h3>{{r.label}}</h3><strong>{{(p[1]|chf)+' CHF' if p else '–'}}</strong><small>{{'Stand '+p[0] if p else 'Kein Kontosaldo' if r.bank!='Swisscard' else 'Kreditkarte · kein Guthaben'}}</small><a href="/transactions?ac={{a}}">Buchungen →</a></article>{% endfor %}</div>{% else %}<p>Noch keine Konten. <a href="/imports">Auszüge importieren →</a></p>{% endif %}</section>
+{% endmacro %}
+{% macro history_table() %}
+<section class=panel><h2>Verlauf · letzte 12 Monate</h2><div class=scroll><table><thead><tr><th>Monat</th><th>Status</th><th>Soll Einnahmen</th><th>Ist Einnahmen</th><th>Soll Ausgaben</th><th>Ist Ausgaben</th><th>Soll Saldo</th><th>Ist Saldo</th></tr></thead>
+{% for h in history|reverse %}<tr class="{{'selected-month' if h.month==m}}"><td><a href="/{{area}}?month={{h.month}}">{{h.month}}</a></td><td>{{h.status}}{{' · vorläufig' if h.partial}}{{' · Soll gesichert' if h.frozen}}</td><td>{{h.plan_income|chf}}</td><td>{{h.income|chf if h.n else '–'}}</td><td>{{h.costs|chf}}</td><td>{{h.spent|chf if h.n else '–'}}</td><td>{{h.flow|chf}}</td><td class="{{'good' if h.balance>=0 else 'bad'}}">{{h.balance|chf if h.n else '–'}}</td></tr>{% endfor %}</table></div></section>
+{% endmacro %}
 {% block content %}
 <div class=page-head><div><div class=eyebrow>AJ Pension · CHF</div><h1>{{title}}</h1></div>
-{% if area in ['budget','steering','forecast','mortgage'] %}<form><label>{{'Startmonat' if area=='forecast' else 'Monat'}}<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button></form>{% endif %}</div>
+{% if area in ['budget','steering','forecast','mortgage'] %}<form><a class=btn href="/{{area}}?month={{shift(m,-1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Vormonat">←</a><label>Monat<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button><a class=btn href="/{{area}}?month={{shift(m,1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Folgemonat">→</a></form>{% endif %}</div>
 {% if area in ['imports','viac'] %}{% include 'inputs.html' %}
 {% elif area in ['steering','budget'] %}
-<div class=kpi-grid>{{kpi('Monatssaldo',cur.balance|chf if cur.n else '–','Zugeordnete Buchungen',true)}}{{kpi('Einnahmen',cur.actual.Einkommen|chf if cur.n else '–','Ist · '+m)}}{{kpi('Ausgaben',cur.spent|chf if cur.n else '–','Geplant · '+cur.costs|chf)}}{{kpi('Frei verfügbar',total.free|chf if positions else '–','Letzte Werte · inkl. Depots')}}{{kpi('Nettovermögen',total.net|chf if positions else '–','Letzte Werte · nach Schulden')}}</div>
-{% if oldest and oldest<stale_before %}<aside>Ältester berücksichtigter Stand · {{oldest}}. <a href="/planung">Salden prüfen →</a></aside>{% endif %}
-{% if missing %}<aside><a href="/review">{{missing}} offene Buchungen prüfen →</a> Davon {{cur.pending}} im gewählten Monat. Offene Beträge fehlen in den Istwerten.</aside>{% endif %}
-{% if not cur.n %}<aside>Keine Buchungen für {{m}}. <a href="/imports">Kontoauszüge importieren →</a></aside>{% endif %}
-<div class="layout-main"><section class=panel><h2>Soll und Ist · {{m}}</h2>
-<div class=scroll><table><tr><th>Kategorie</th><th class=num>Soll</th><th class=num>Ist</th><th>Ist − Soll</th></tr>
-{% for k in kinds %}{% set diff=cur.actual[k]-cur.plan[k] %}<tr><td>{{k}}</td><td class=num>{{cur.plan[k]|chf}}</td><td class=num>{{cur.actual[k]|chf if cur.n else '–'}}</td><td class="{{'good' if (diff>=0 if k=='Einkommen' else diff<=0) else 'bad'}}">{{diff|chf if cur.n else '–'}}</td></tr>{% endfor %}</table></div>
-<p>Nur erfasste Konten. Überträge, Kartenabrechnungen, Anlagen und separat geführte Konten sind ausgenommen. Fehlende Importe können den Vergleich verzerren.</p>
-<a href="/transactions?from={{m}}-01&to={{endday}}">Buchungen ansehen →</a></section>
-{% if area=='steering' %}<section class=panel><h2>Monatlicher Geldfluss · nächste 12 Monate</h2>
-{% if entries or loans %}{{timeline(future[:12])}}{% else %}<p>Noch keine Planwerte. Erfasse regelmässige Einnahmen und Ausgaben oder übernimm erkannte Zahlungen im Forecast.</p>{% endif %}<div class=row><a class=btn href="/forecast">Forecast öffnen</a><a class=btn href="/planung#vergleich">Pension simulieren</a></div></section>{% endif %}</div>
+{{month_cards()}}
+{% if oldest and oldest<stale_before %}<aside>Ältester Stand · {{oldest}}. <a href="/planung">Salden prüfen →</a></aside>{% endif %}
+{% if area=='steering' %}{{balances()}}{% endif %}
+<div class=layout-main>{{comparison()}}
+{% if area=='steering' %}<section class=panel><h2>Ausblick · nächste 12 Monate</h2>
+{% if entries or loans %}{{timeline(future[:12])}}<div class=kpi-grid>{{kpi('Nächster Monat',future[0].flow|chf,future[0].month)}}{{kpi('Liquidität nach 12 Monaten',future[11].cash|chf if has_cash else '–',future[11].month)}}</div>{% else %}<p>Übernimm wiederkehrende Einnahmen und Ausgaben im Review oder erfasse Planwerte.</p>{% endif %}
+<div class=row><a class=btn href="/forecast?month={{start_forecast}}">Forecast öffnen</a><a class=btn href="/planung#vergleich">Pension simulieren</a></div></section>{% endif %}</div>
+{{history_table()}}
 {% elif area in ['transactions','review'] %}
 <section class=panel><form><label>Suche<input name=q placeholder="Händler, Text, Karte" value="{{query.q}}"></label><label>Konto<select name=ac><option value="">Alle</option>{{options(accounts,query.ac)}}</select></label>
 {% if area=='transactions' %}<label>Kategorie<select name=kind><option value="">Alle</option>{{options(types,query.kind)}}</select></label>{% endif %}
 {% for key,l in [('from','Von'),('to','Bis'),('min','Betrag ab'),('max','Betrag bis')] %}<label>{{l}}<input name="{{key}}" type="{{'date' if key in ['from','to'] else 'number'}}" {% if key in ['min','max'] %}step=.01 min=0{% endif %} value="{{query.get(key,'')}}"></label>{% endfor %}<button type=submit>Filtern</button><a class=btn href="/{{area}}">Zurücksetzen</a></form></section>
-{% if area=='review' %}<section class=panel><h2>Gelernte Regeln · {{rules|length}}</h2><small>„Lernen“ ordnet offene und künftige Buchungen mit gleichem bereinigtem Text und Vorzeichen zu. Vergessen lässt frühere Zuordnungen unverändert.</small>
+{% if area=='review' %}<p><a class=btn href="#recurring">{{patterns|length}} wiederkehrende Vorschläge →</a></p><section class=panel><h2>Gelernte Regeln · {{rules|length}}</h2><small>„Lernen“ ordnet offene und künftige Buchungen mit gleichem bereinigtem Text und Vorzeichen zu. Vergessen lässt frühere Zuordnungen unverändert.</small>
 {% for r in rules %}<form method=post>{{fields('forget')}}<input type=hidden name=id value="{{r.id}}"><span>{{r.merchant}} · {{'Gutschrift' if r.sign else 'Belastung'}} → {{r.kind}}</span><button>Vergessen</button></form>{% endfor %}</section>{% endif %}
-<section class=panel><h2>{{found}} {{'offene ' if area=='review'}}Buchungen</h2>
+<section class=panel><h2>{{found}} {{'zu prüfende ' if area=='review'}}Buchungen</h2>
 {% if found %}<p>Saldo der gefilterten, zugeordneten Einnahmen und Ausgaben · CHF {{search_total|chf}}</p><div class=scroll><table><tr><th>Datum und Konto</th><th>Beschreibung</th><th class=num>CHF</th><th>Zuordnung</th></tr>
-{% for x in items %}<tr><td>{{x.d}}<br><small>{{x.ac}} {{x.card}}</small></td><td class=desc>{{x.t}}<br><small>{{x.kind}}</small></td><td class="num {{'good' if x.v>0}}">{{x.v|chf}}</td><td class=actions>
+{% for x in items %}<tr><td>{{x.d}}<br><small>{{x.label}} {{x.card}}</small></td><td class=desc>{{x.t}}<br><small>{{x.kind}}{% if x.reason %} · {{x.reason}}{% endif %}</small></td><td class="num {{'good' if x.v>0}}">{{x.v|chf}}</td><td class=actions>
 {% if x.pair %}<form method=post>{{fields('pair')}}<input type=hidden name=id value="{{x.id}}"><input type=hidden name=pair value="{{x.pair}}"><button>Übertrag bestätigen · {{x.counter}}</button></form>{% endif %}
 <form method=post>{{fields('classify')}}<input type=hidden name=id value="{{x.id}}"><select name=kind aria-label=Kategorie>{{options(types,x.hint if x.kind=='Offen' else x.kind)}}</select><label class=check><input type=checkbox name=learn>Lernen</label><button>OK</button></form></td></tr>{% endfor %}</table></div>
 <div class=row>{% if page>1 %}<a href="{{url_for('finance',area=area,page=page-1,**query)}}">← Zurück</a>{% endif %}Seite {{page}} von {{(found+49)//50}}{% if page*50<found %}<a href="{{url_for('finance',area=area,page=page+1,**query)}}">Weiter →</a>{% endif %}</div>
 {% else %}<p>Keine passenden Buchungen.</p>{% endif %}</section>
 {% elif area=='forecast' %}
-<div class=kpi-grid>{{kpi('Guthaben heute',total.cash|chf,'Ohne Depots',true)}}{{kpi('Geplanter Geldfluss',future|sum(attribute='flow')|chf,horizon|string+' Monate')}}{{kpi('Tiefster Monatsendstand',future|map(attribute='cash')|min|chf,'Ohne Depotverkäufe')}}{{kpi('Endstand',future[-1].cash|chf,future[-1].month)}}</div>
-<section class=panel><h2>Geplanter Geldfluss je Monat</h2>{{timeline(future)}}
-<p>Simulation ab {{m}} mit heutigem Guthaben als Start. Volle Planmonate ohne Istverrechnung. Für den nächsten vollständigen Monat <a href="/forecast?month={{shift(today[:7],1)}}">hier starten</a>. Die langfristige PK-Rechnung hat eigene Annahmen.</p>
-<details open><summary>Monatswerte und Liquidität</summary><div class=scroll><table><tr><th>Monat</th><th>Einnahmen</th><th>Ausgaben</th><th>davon Zins</th><th>Amortisation</th><th>Geldfluss</th><th>Kontostand</th></tr>
-{% for f in future %}<tr><td><a href="/budget?month={{f.month}}">{{f.month}}</a></td>{% for v in [f.plan.Einkommen,f.costs,f.interest,f.repay,f.flow,f.cash] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}</tr>{% endfor %}</table></div></details></section>
+{{month_cards()}}
+{{comparison()}}
+{% if month_forecast %}<section class=panel><div class=kpi-grid>{{kpi('Prognose Monatsende',month_forecast.cash|chf if has_cash else '–',m,true)}}{{kpi('Einnahmen geplant',month_forecast.plan_income|chf)}}{{kpi('Ausgaben geplant',month_forecast.costs|chf)}}{{kpi('Geldfluss geplant',month_forecast.flow|chf)}}</div></section>{% endif %}
+<section class=panel><h2>Liquiditätsforecast · ab {{start_forecast}}</h2>{{timeline(future[:horizon])}}
+<p>Start ist der aktuelle erfasste Bankbestand. Sobald der laufende Monat Buchungen enthält, wird er als vorläufiges Actual geführt; die Liquiditätsprojektion beginnt im Folgemonat. Der Monatsplan bleibt separat sichtbar.</p>
+{% if not has_cash %}<aside>Kein erfasster Guthabenstand. Kontostandsprognosen bleiben leer.</aside>{% endif %}
+<div class=scroll><table><tr><th>Monat</th><th>Einnahmen</th><th>Ausgaben</th><th>Zins enthalten</th><th>Amortisation</th><th>Geldfluss</th><th>Kontostand</th></tr>
+{% for f in future %}<tr class="{{'selected-month' if f.month==m}}"><td><a href="/forecast?month={{f.month}}&months={{horizon}}">{{f.month}}</a></td>{% for v in [f.plan_income,f.costs,f.interest,f.repay,f.flow] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}<td>{{f.cash|chf if has_cash else '–'}}</td></tr>{% endfor %}</table></div></section>
+{{history_table()}}
 {% elif area=='mortgage' %}
 <section class=panel><h2>Hypothekarbelastung · {{m}}</h2><div class=kpi-grid>{{kpi('Restschuld',parts|sum(attribute='balance')|chf,'Modellwert',true)}}{{kpi('Monatszins',cur.interest|chf)}}{{kpi('Amortisation',cur.repay|chf)}}{{kpi('Mehrzins bei +1 Prozentpunkt',(parts|sum(attribute='balance')/1200)|chf,'Pro Monat')}}</div>
 <p>Zinsen fliessen als Fixkosten ins Budget, Amortisationen separat in den Forecast. Nicht nochmals als Planposition eintragen. Im langfristigen Pensionsmodell die Zinsen manuell berücksichtigen.</p></section>
@@ -72,6 +103,7 @@
 <section class=panel><h2>Planpositionen · {{entries|length}}</h2>{% for e in entries %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · {{e.first}} {{'bis '+e.last if e.first!=e.last else '· einmalig'}}</summary>{{entry(e,true)}}<form method=post onsubmit="return confirm('Diese Planposition entfernen?')">{{fields('remove')}}<input name=id type=hidden value="{{e.id}}"><button>Entfernen</button></form></details>{% endfor %}</section>
 {% endif %}
 {% if area in ['forecast','review'] %}
-<section class=panel><h2>Wiederkehrende Ausgaben · {{patterns|length}} Vorschläge</h2><p>Mindestens drei Termine mit demselben Betrag. Erst nach Prüfung einplanen. Bereits beendete Zahlungen bleiben in der Historie.</p>
-{% for e in patterns %}<details><summary>{{e.label}} · {{e.amount|chf}} CHF · alle {{e.step}} Monat(e) · zuletzt {{e.last}}</summary>{{entry(e)}}</details>{% endfor %}</section>{% endif %}
+<section class=panel id=recurring><h2>Wiederkehrende Einnahmen und Ausgaben · {{patterns|length}} Vorschläge</h2><p>Ähnliche Beträge und wiederkehrende Termine. Erst nach Bestätigung in den Monatsforecast aufnehmen. Ältere Vorschläge besonders auf Fortbestand prüfen.</p>
+{% for kind in ['Einkommen','Ausgaben'] %}<h3>{{kind}}</h3>{% for e in patterns if (e.kind=='Einkommen')==(kind=='Einkommen') %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · alle {{e.step}} Monat(e) · {{e.count}} Termine · {{e.account}}</summary><p>Zuletzt {{e.last}} · nächste Planperiode {{e.next}} {{'· älteres Muster, prüfen' if e.stale else ''}}</p>{{entry(e)}}<form method=post>{{fields('dismiss')}}<input type=hidden name=key value="{{e.key}}"><button>Vorschlag verwerfen</button></form></details>{% else %}<p>Keine neuen Vorschläge.</p>{% endfor %}{% endfor %}
+{% if dismissed %}<details><summary>Verworfene Vorschläge ({{dismissed|length}})</summary>{% for e in dismissed %}<form method=post>{{fields('restore')}}<input type=hidden name=key value="{{e.key}}"><span>{{e.label}}</span><button>Wieder anzeigen</button></form>{% endfor %}</details>{% endif %}</section>{% endif %}
 {% endblock %}

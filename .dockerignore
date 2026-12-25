@@ -10,3 +10,5 @@
 !templates/*.html
 !static/
 !static/*.css
+
+!accounts.py

@@ -22,7 +22,7 @@ class Controls(unittest.TestCase):
             "mapping",
             "mortgages",
             "positions",
-            "audit",
+            "audit", "account_registry","import_files","tx_flags","recurring_reviews","month_baseline",
         ):
             self.db.execute("delete from " + t)
         self.db.commit()
@@ -69,7 +69,7 @@ class Controls(unittest.TestCase):
         self.post(
             "",
             "import",
-            account="Raiffeisen Privat B",
+            account="",
             files=(
                 io.BytesIO(
                     b"IBAN;Booked At;Text;Credit/Debit Amount;Balance\nXX;2025-04-01;LSV Demo;-3;10\nXX;2025-04-02;LSV Demo;3;13"
@@ -78,7 +78,7 @@ class Controls(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            [x["kind"] for x in rows(self.db)], ["Offen"] + ["Fixkosten"] * 4
+            [x["kind"] for x in rows(self.db)], ["Sonstige Gutschrift"] + ["Fixkosten"] * 4
         )
         self.assertIn(
             b"4 Buchungen", self.client.get("/transactions?q=demo&kind=Fixkosten").data
