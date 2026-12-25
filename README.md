@@ -82,3 +82,8 @@ Das Design orientiert sich an AJ Finance. Pension bleibt eine eigene Flask-Anwen
 - Dashboard zeigt Kontosalden zum gewählten Stichtag, Monatsvergleich und 12-Monats-Historie. Forecast startet in der ersten nicht als Actual erfassten Periode, mindestens im aktuellen Monat. Aktueller Actual-Monat bleibt vorläufig; sein Soll ist separat sichtbar. Vor dem ersten relevanten Import vorhandene Monatspläne werden für historische Vergleiche gesichert. Ein später eingetragener Plan ist rückblickend nur ein Vergleich nach heutigem Wissensstand. Konten ohne Saldo zählen nicht als Nullguthaben.
 - Vor einem Neuimport: Import → Importdaten neu beginnen → IMPORT RESET bestätigen. Ein privates SQLite-Backup im Datenvolume wird angelegt. Nur importierte Transaktionen, Importhistorie, importierte Salden und nicht manuell gepflegte Konten werden gelöscht. VIAC, manuelle Vermögenswerte, Regeln und Planpositionen bleiben erhalten. **Kein automatischer Reset bei Container-Neustarts.**
 - Passwörter mindestens acht Zeichen. Zugriff zusätzlich mit Cloudflare Access schützen, keine Freigabe ins Internet ohne Zugriffsschutz.
+
+
+## Reports und Archiv
+
+Unter **Reports** einen Vermögensbericht als PDF erzeugen. Jeder Bericht wird mit eigenem Erstellungsdatum, Saldo-Datenstand und App-Version als unveränderlicher BLOB in der bestehenden SQLite-Datenbank gespeichert. Frühere Versionen bleiben auch nach Importen und Docker-Updates abrufbar. Das bestehende /data-Volume muss erhalten bleiben. Der bisherige direkte PDF-Download legt ebenfalls eine Archivkopie an. Bereits ausserhalb der App erstellte PDFs werden nicht automatisch übernommen.

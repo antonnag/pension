@@ -8,7 +8,7 @@ from flask import Flask, request, render_template, redirect, flash, abort, sessi
 from imports import read, keyed, day, cents
 
 app = Flask(__name__)
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 APP_REVISION = os.getenv("APP_REVISION", "local")
 BUILD_ID = APP_REVISION[:12] if APP_REVISION != "local" else "local"
 

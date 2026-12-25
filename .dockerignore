@@ -2,13 +2,12 @@
 !requirements.txt
 !app.py
 !imports.py
-!templates/
-!templates/page.html
 !planning.py
-!templates/planning.html
 !finance.py
+!accounts.py
+!wealth_pdf.py
+!templates/
 !templates/*.html
 !static/
 !static/*.css
-
-!accounts.py
+!static/*.js
