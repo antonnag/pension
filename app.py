@@ -8,7 +8,7 @@ from flask import Flask, request, render_template, redirect, flash, abort, sessi
 from imports import read, keyed, day, cents
 
 app = Flask(__name__)
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 APP_REVISION = os.getenv("APP_REVISION", "local")
 BUILD_ID = APP_REVISION[:12] if APP_REVISION != "local" else "local"
 
@@ -224,3 +224,19 @@ def home():
                 {"import": "/imports", "reset_imports":"/imports", "viac": "/viac"}.get(action, "/transactions")
             )
         return redirect("/steering")
+
+@app.get("/export/wealth.pdf")
+def wealth_report():
+    if not session.get("ok"):
+        return redirect("/")
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from flask import Response
+    from wealth_pdf import build_pdf
+    today = datetime.now(ZoneInfo("Europe/Zurich")).date()
+    with sqlite3.connect(path, timeout=10) as db:
+        db.execute("begin")
+        payload = build_pdf(db, today)
+    return Response(payload, mimetype="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename=AJ-Pension-Vermoegen-{today.isoformat()}.pdf"
+    })
