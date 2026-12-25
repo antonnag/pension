@@ -7,8 +7,8 @@ from imports import read, keyed, day, cents
 
 app = Flask(__name__)
 password = os.environ["APP_PASSWORD"]
-if len(password) < 16:
-    raise RuntimeError("APP_PASSWORD braucht mindestens 16 Zeichen")
+if len(password) < 8:
+    raise RuntimeError("APP_PASSWORD braucht mindestens 8 Zeichen")
 app.config.update(
     SECRET_KEY=secrets.token_hex(32),
     MAX_CONTENT_LENGTH=24 * 1024**2,
