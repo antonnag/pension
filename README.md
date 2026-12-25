@@ -1,4 +1,4 @@
-# Pension · 0.1
+# Pension · 0.2
 
 Eigenständige deutschsprachige Web-App für einen Haushalt. SQLite unter /data/retirement.db.
 Keine Verbindung zu AJ Finance, keine Beispieldaten, kein externer Analysedienst.
@@ -39,7 +39,7 @@ Ein gemeinsames Passwort, nur für privaten Zugriff hinter HTTPS. Pro Upload nur
 ZKB mit oder ohne Details, UBS deutsch, Raiffeisen englische Spalten, Swisscard CSV oder textbasierte deutsche Cashback-PDFs. Fremdwährungsumsätze werden zum abgerechneten CHF-Wert erfasst. Bei Swisscard pro Zeitraum ein Format verwenden. Abweichende Händlertexte aus nativen CSV können beim Abgleich mit PDF zu Dubletten führen.
 Offene Bankbuchungen manuell zuordnen. Die Monatszahl enthält nur zugeordnete Ausgaben. Schweizer Kartenkäufe werden zunächst als Lebensunterhalt geführt. Kartenabrechnungen prüfen.
 VIAC je Partner und Stichtag, erneute Erfassung ersetzt den Tageswert. Kapitalberechnung setzt einen kumulierten Gewinn in CHF seit Beginn voraus.
-Die erste Version enthält keine langfristige Rentensimulation, automatische Transferpaarung oder vollständige Vermögensbilanz. Vor produktivem Einsatz Daten kontrollieren.
+Automatische Transferpaarung ist noch offen. Vor produktivem Einsatz Daten kontrollieren.
 
 Tests mit Python 3.12 und pip install -r requirements.txt, danach python -m unittest.
 
@@ -53,3 +53,9 @@ Bei privatem Paket mit Leserechten bei ghcr.io anmelden. Anschliessend:
     docker compose -f compose.nas.yaml ps
 
 Bei dieser Variante auch bei allen weiteren Compose-Befehlen -f compose.nas.yaml ergänzen.
+
+## Vermögen und Pension
+
+Vor dem Update Datenbank sichern. Beim Start kommen zwei Tabellen hinzu, vorhandene Buchungen und VIAC-Stände bleiben erhalten. Für alte Bankimporte den Saldo manuell nachtragen oder denselben Export mit identischer Kontozuordnung erneut importieren. Der Saldo wird auch bei übersprungenen Buchungen geprüft. Bei UBS wird der Schlusssaldo aus dem Kopf benötigt. Bei Raiffeisen und ZKB wird die Reihenfolge am letzten Buchungstag über die Saldenfolge geprüft. Bei Unklarheit manuell erfassen.
+
+Unter /planung mit einem gemeinsamen Stichtag starten. Die Projektion verwendet jeweils den letzten Wert vor dem ersten Planmonat. Änderungen an älteren Ständen können die Projektion ändern. Guthaben aus bereits erfolgten PK-Bezügen nur einmal erfassen. Auszahlungen von Partner B im Szenario als Nettobetrag eingeben. Ausgaben und Einnahmen sind manuelle Planwerte. Die Rendite gilt nur für vorhandene Anlagen, keine automatische Wiederanlage. Die Szenarien sind reine Modellrechnungen.

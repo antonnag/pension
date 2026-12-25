@@ -1,4 +1,5 @@
 import os, sqlite3, secrets, hmac
+import planning
 from datetime import date,timedelta
 from flask import Flask, request, render_template, redirect, flash, abort, session
 from imports import read,keyed,day,cents
@@ -17,6 +18,7 @@ with sqlite3.connect(path) as db:
     create table if not exists mapping(ac primary key,iban unique);
     """)
 
+planning.register(app,path,accounts)
 @app.template_filter('chf')
 def chf(v): return f"{v/100:,.2f}".replace(',','’')
 
@@ -39,7 +41,8 @@ def coverage(db,ac):
     return ac,fmt[0] if fmt else '–',last or '–',end or '–',end+timedelta(days=1) if end else 'offen',gap
 
 def upload(db,f,ac):
-    bank,fmt,rows,periods,iban=read(f.read())
+    data=f.read()
+    bank,fmt,rows,periods,iban=read(data)
     if bank!=ac.split()[0]: raise ValueError('Bank und Konto passen nicht zusammen.')
     if iban:
         db.execute('insert or ignore into mapping values(?,?)',(ac,iban))
@@ -58,6 +61,7 @@ def upload(db,f,ac):
         n+=db.execute('insert or ignore into tx values(?,?,?,?,?,?,?)',(ac,uid,d,v,t,c,kind)).rowcount
     for a,b in periods or [(None,None)]:
         db.execute('insert into batch(ac,fmt,a,b,n) values(?,?,?,?,?)',(ac,fmt,a,b,n))
+    if bank!="Swisscard" and not planning.capture(db,ac,rows,data,bank): flash("Kein eindeutiger Schlusssaldo für "+ac+" – bitte manuell ergänzen.")
     return f'{fmt} · {n} neu, {len(rows)-n} bereits vorhanden'
 
 @app.route('/',methods=['GET','POST'])

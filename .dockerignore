@@ -4,3 +4,5 @@
 !imports.py
 !templates/
 !templates/page.html
+!planning.py
+!templates/planning.html
