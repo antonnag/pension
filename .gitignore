@@ -1,0 +1,9 @@
+.env
+*.db*
+*.pdf
+*.csv
+*.xlsx
+__pycache__/
+*.tar*
+data/
+*.db
