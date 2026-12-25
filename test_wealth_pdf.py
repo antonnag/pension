@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from datetime import date
 from pypdf import PdfReader
-from wealth_pdf import build_pdf, report_data, month_end
+from wealth_pdf import build_pdf, report_data, month_end, investment_history
 from planning import SCHEMA
 from accounts import SCHEMA as ACCOUNT_SCHEMA
 
@@ -36,6 +36,32 @@ class WealthPDF(unittest.TestCase):
             for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","+500.00"):
                 self.assertIn(value,text)
             self.assertNotIn("Kreditkarte\n",text)
+    def test_viac_payments_are_not_historical_market_values(self):
+        with sqlite3.connect(":memory:") as db:
+            db.executescript(SCHEMA + ACCOUNT_SCHEMA + "create table vi(p,d,v,g,perf); create table tx(ac,uid,d,v,t,card,kind);")
+            db.executemany("insert into account_registry values(?,?,?,?,?)",[
+                ("a","UBS","x","A",1),("b","Raiffeisen","y","B",1),
+                ("c","UBS","z","Excluded",0)])
+            db.executemany("insert into tx values(?,?,?,?,?,?,?)",[
+                ("a","1","2026-03-01",-150000,"Dauerauftrag VIAC Invest AG","","Anlage"),
+                ("b","2","2026-03-01",-150000,"VIAC Invest AG","","Anlage"),
+                ("a","3","2026-04-01",-100000,"VIAC 3a","","Anlage"),
+                ("c","4","2026-04-01",-100000,"VIAC Invest AG","","Anlage"),
+                ("b","5","2026-12-01",50000,"VIAC Invest AG","","Anlage"),
+                ("b","6","2026-12-31",-100000,"VIAC Invest AG","","Anlage")])
+            db.executemany("insert into vi values(?,?,?,?,?)",[
+                ("A","2026-10-15",150000,1000,""),("A","2026-12-20",150000,1000,""),
+                ("B","2026-12-20",130000,2000,"")])
+            history=investment_history(db,date(2026,12,25))
+            self.assertEqual(history[0]["deposits"],300000)
+            self.assertIsNone(history[0]["portfolio"])
+            self.assertIsNone(next(h for h in history if h["cutoff"].month==10)["portfolio"])
+            self.assertEqual(history[-1]["deposits"],250000)
+            self.assertEqual(history[-1]["portfolio"],280000)
+            self.assertEqual(history[-1]["gain"],3000)
+            text=" ".join(p.extract_text() for p in PdfReader(io.BytesIO(build_pdf(db,date(2026,12,25)))).pages)
+            for label in ["Vermögensentwicklung","2’500.00","2’800.00"]:
+                self.assertIn(label,text)
     def test_authenticated_attachment(self):
         from test_app import app
         c=app.test_client()
