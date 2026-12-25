@@ -4,7 +4,7 @@ import sqlite3
 from datetime import date,timedelta
 from flask import request,session,abort,redirect,render_template,flash
 from imports import cents,day,csv_meta,decode
-from accounts import registry,excluded
+from accounts import registry,excluded,reserve_accounts
 
 EXCLUDED={'Raiffeisen Kind 1','Raiffeisen Kind 2','UBS Spar CA'}
 OTHER=['Bargeld','Weitere Anlagen','Säule 3a A','Säule 3a B','Immobilie','Hypothek A','Hypothek B','Weitere Schulden']
@@ -42,15 +42,15 @@ def snapshot(db,asof):
     for ac,d,v,source in db.execute("""select * from positions where d<=?
             union all select 'VIAC '||p,d,v,'Depot' from vi where d<=? order by 2""",(asof,asof)):
         current[ac]=(d,v,source)
-    separate=excluded(db)
-    totals=dict(cash=0,invest=0,locked=0,property=0,debt=0,excluded=0)
+    separate=excluded(db); reserves=reserve_accounts(db)
+    totals=dict(cash=0,invest=0,locked=0,property=0,debt=0,excluded=0,reserve=0)
     for ac,(_,v,_) in current.items():
-        k=('excluded' if ac in separate else 'debt' if ac in DEBT else
+        k=('excluded' if ac in separate else 'reserve' if ac in reserves else 'debt' if ac in DEBT else
            'property' if ac=='Immobilie' else 'locked' if ac in LOCKED else
            'invest' if ac in ('VIAC A','VIAC B','Weitere Anlagen') else 'cash')
         totals[k]+=v
     totals['free']=totals['cash']+totals['invest']
-    totals['net']=totals['free']+totals['locked']+totals['property']-totals['debt']
+    totals['net']=totals['free']+totals['reserve']+totals['locked']+totals['property']-totals['debt']
     return current,totals
 
 GROUPS=[
@@ -107,7 +107,7 @@ def register(app,path):
         with sqlite3.connect(path) as db:
             reg=registry(db)
             choices=[a for a,r in reg.items() if r['bank']!='Swisscard']+OTHER
-            sep=excluded(db)
+            sep=excluded(db); reserves=reserve_accounts(db)
             labels={a:r['label'] for a,r in reg.items()}
             if request.method=='POST':
                 r=request.form
@@ -142,6 +142,6 @@ def register(app,path):
             for s in results:
                 s['line']=' '.join(f'{12+696*i/p["years"]:.2f},{y(v)}' for i,v in enumerate(s['points']))
             nextmonth=(today.replace(day=28)+timedelta(days=4)).strftime('%Y-%m')
-            return render_template('planning.html',choices=choices,excluded=sep,labels=labels,groups=GROUPS,
-                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
+            return render_template('planning.html',choices=choices,excluded=sep,reserves=reserves,labels=labels,groups=GROUPS,
+                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|reserves|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
                 start=p.get('start',nextmonth)[:7],zero=y(0),month=month,origin=start)

@@ -24,8 +24,8 @@
 <div class=mini-metrics><div><small>Heute erfasst</small><strong>{{money(total.free) if has_cash or total.invest else '–'}}</strong></div><div><small>Freie Anlagen</small><strong>{{money(total.invest)}}</strong></div><div><small>Plan am Ende</small><strong>{{money(steering[-1].wealth) if steering[-1].wealth is not none else '–'}}</strong></div></div><small>Nur erfasste Salden. Anlagen bleiben konstant; keine Renditeannahme im kurzfristigen Forecast.</small></section>
 {% endmacro %}
 {% macro accounts_view() %}
-<section class="panel liquidity-panel"><div class=panel-head><div><h2>Zusammensetzung der Liquidität</h2><small>Konten · Stichtag {{account_cutoff}}</small></div><div class=account-total><small>Haushalt · Bankguthaben</small><strong>{{money(selected_total.cash) if selected_has_cash else '–'}}</strong></div></div>
-<div class=account-grid>{% for a in accounts %}{% set r=registry[a] %}{% set p=selected_positions.get(a) %}<article class="account-card {{'separate-account' if not r.included}}"><div class=legend><small>{{r.bank}}</small><span class=pill>{{'Haushalt' if r.included else 'Separat'}}</span></div><h3>{{r.label}}</h3><strong>{{money(p[1]) if p else '–'}}</strong><small>{{'Stand '+p[0] if p else 'Kreditkarte · kein Guthaben' if r.bank=='Swisscard' else 'Kein Saldo erfasst'}}</small><a href="/transactions?ac={{a|urlencode}}">Buchungen →</a></article>{% endfor %}{% if 'Bargeld' in selected_positions %}<article class=account-card><h3>Bargeld</h3><strong>{{money(selected_positions.Bargeld[1])}}</strong><small>Stand {{selected_positions.Bargeld[0]}}</small></article>{% endif %}</div>
+<section class="panel liquidity-panel"><div class=panel-head><div><h2>Zusammensetzung der Liquidität</h2><small>Konten · Stichtag {{account_cutoff}}</small></div><div class=account-total><small>Frei verfügbare Bankguthaben</small><strong>{{money(selected_total.cash) if selected_has_cash else '–'}}</strong><small>Hypothekenreserve: {{money(selected_total.reserve)}}</small></div></div>
+<div class=account-grid>{% for a in accounts %}{% set r=registry[a] %}{% set p=selected_positions.get(a) %}<article class="account-card {{'separate-account' if not r.included or r.role=='mortgage_reserve'}}"><div class=legend><small>{{r.bank}}</small><span class=pill>{{'Hypothekenreserve' if r.role=='mortgage_reserve' else 'Haushalt' if r.included else 'Separat'}}</span></div><h3>{{r.label}}</h3><strong>{{money(p[1]) if p else '–'}}</strong><small>{{'Stand '+p[0] if p else 'Kreditkarte · kein Guthaben' if r.bank=='Swisscard' else 'Kein Saldo erfasst'}}</small><a href="/transactions?ac={{a|urlencode}}">Buchungen →</a></article>{% endfor %}{% if 'Bargeld' in selected_positions %}<article class=account-card><h3>Bargeld</h3><strong>{{money(selected_positions.Bargeld[1])}}</strong><small>Stand {{selected_positions.Bargeld[0]}}</small></article>{% endif %}</div>
 {% if not accounts %}<p>Noch keine Bankkonten importiert.</p>{% endif %}<a class=text-link href="/imports">Konten und Importstand verwalten →</a></section>
 {% endmacro %}
 {% macro detail_list(items,inc,actual=false) %}
@@ -43,7 +43,7 @@
 {% macro dashboard() %}
 <div class=steering-actions><div><small>{{'Actuals bis '+actual_as_of if actual_as_of else 'Noch keine Actuals'}}</small></div><a class=btn href="/imports">Monatsdaten importieren</a><a class="btn primary" href="/forecast">Plan bearbeiten</a></div>
 <div class="kpi-grid steering-kpis">
-{{metric('Bestätigte Liquidität',total.cash if has_cash else none,'Erfasste Haushaltskonten',true)}}
+{{metric('Bestätigte Liquidität',total.cash if has_cash else none,'Ohne Hypothekenreserve',true)}}
 {{metric('Nächster Free Cashflow',nextp.flow if nextp else none,nextp.month if nextp else '',false,true)}}
 {{metric('Finanzvermögen',total.free if has_cash or total.invest else none,'Liquidität + freie Anlagen')}}
 {{metric('Monatssaldo Actual',cur.balance if cur.n else none,m,false,true)}}
@@ -63,7 +63,7 @@
 <article class=kpi><div class=kpi-label>Erster negativer Monat</div><div class=kpi-value>{{first_negative if has_cash and first_negative else '–'}}</div><div class=kpi-foot>{{horizon}} Monate</div></article>
 </div>
 <section class="panel chart-panel"><div class=panel-head><div><h2>Cash-Verlauf</h2><small>{{horizon}} Monate ab {{start_forecast}} · geplante Einnahmen und Ausgaben</small></div><span class=pill>Forecast</span></div>
-{% set ns=namespace(p=[]) %}{% for f in horizon_future %}{% set ns.p=ns.p+[dict(month=f.month,phase='forecast',value=f.cash if has_cash else none)] %}{% endfor %}{{chart('line',ns.p)}}<small>Projektion ab dem ersten Monat nach den Actuals. Keine implizite Fortschreibung variabler Kosten; nur bestätigte Planpositionen und individuelle Monatswerte zählen.</small>{% if not entries and not loans %}<p class=notice>Ohne Planpositionen ist dies noch keine belastbare Budgetprognose.</p>{% endif %}</section>
+{% set ns=namespace(p=[]) %}{% for f in horizon_future %}{% set ns.p=ns.p+[dict(month=f.month,phase='forecast',value=f.cash if has_cash else none)] %}{% endfor %}{{chart('line',ns.p)}}<small>Projektion ab dem ersten Monat nach den Actuals. Hypothekenreserve bleibt zweckgebunden; Zinsen werden konservativ aus der freien Liquidität geplant. Keine implizite Fortschreibung variabler Kosten; nur bestätigte Planpositionen und individuelle Monatswerte zählen.</small>{% if not entries and not loans %}<p class=notice>Ohne Planpositionen ist dies noch keine belastbare Budgetprognose.</p>{% endif %}</section>
 {{month_detail()}}
 {{flow_chart()}}
 {% endmacro %}

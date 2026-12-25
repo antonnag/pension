@@ -7,7 +7,7 @@ from statistics import median
 from flask import request, session, redirect, abort, render_template, flash, Response
 from imports import cents, day
 from planning import snapshot, project, EXCLUDED
-from accounts import registry, excluded
+from accounts import registry, excluded, reserve_accounts
 
 SCHEMA = """
 create table if not exists rules(merchant text,sign integer,kind text,primary key(merchant,sign));
@@ -90,14 +90,23 @@ def auto_kind(bank,text,v):
 
 def rows(db):
     result=[]; groups=defaultdict(list)
-    reg=registry(db); sep=excluded(db)
+    reg=registry(db); sep=excluded(db); reserves=reserve_accounts(db)
     cursor=db.cursor(); cursor.row_factory=sqlite3.Row
     for item in cursor.execute("""select t.rowid as id,t.*,f.reason,f.uid as auto_uid
                 from tx t left join tx_flags f on f.ac=t.ac and f.uid=t.uid order by t.d desc,t.rowid desc"""):
         x=dict(item)
         x.update(key=merchant(x["t"]),hint=suggest(x["t"].upper()),pair=None,
                  label=reg.get(x["ac"],{}).get("label",x["ac"]),excluded=x["ac"] in sep)
-        if x["v"] and (x["kind"]=="Offen" or x["auto_uid"] is not None) and not x["ac"].startswith("Swisscard") and x["kind"] not in ("Kartenabrechnung","Anlage"):
+        # Dedicated reserve: actual mortgage interest remains a cost, funding is internal.
+        # Keep raw imported categories intact so changing the role reverses the classification.
+        if x["ac"] in reserves:
+            t=x["t"].upper()
+            if x["v"]<0 and "ZINS" in t and "HYPOTH" in t:
+                x.update(kind="Fixkosten",reason="",key="Hypothekarzinsen")
+            elif x["v"]>0 and (x["kind"]=="Übertrag" or re.search(r"GUTSCHRIFT|DAUERAUFTRAG|ÜBERTRAG|UEBERTRAG",t)) and not re.search(r"ZINS|VERZINS|RÜCKERSTATT|RUECKERSTATT",t):
+                x.update(kind="Übertrag",reason="")
+                x["reserve_funding"]=True
+        if x["v"] and (x["kind"]=="Offen" or x["auto_uid"] is not None or x.get("reserve_funding")) and not x["ac"].startswith("Swisscard") and x["kind"] not in ("Kartenabrechnung","Anlage"):
             groups[x["v"]].append(x)
         result.append(x)
     for group in list(groups.values()):
@@ -107,7 +116,14 @@ def rows(db):
     byid={x["id"]:x for x in result}
     for x in result:
         other=byid.get(x["pair"])
-        if other and other["pair"]==x["id"] and not (x["kind"]==other["kind"]=="Übertrag"):
+        if other and other["pair"]==x["id"] and (x.get("reserve_funding") or other.get("reserve_funding")):
+            if not x["excluded"] and not other["excluded"] and (x["ac"] in reserves) != (other["ac"] in reserves):
+                x.update(kind="Übertrag",reason="",reserve_pair=True)
+    for x in result:
+        other=byid.get(x["pair"])
+        if x.get("reserve_pair"):
+            x["pair"]=None
+        elif other and other["pair"]==x["id"] and not (x["kind"]==other["kind"]=="Übertrag"):
             x["counter"]=other["label"]+" · "+other["d"]
             x["reason"]=x.get("reason") or "Möglicher interner Übertrag"
         else: x["pair"]=None
@@ -321,7 +337,11 @@ def change(db, r, data, types):
     elif action == "account":
         a=r["ac"]; label=r["label"].strip()
         if a not in registry(db) or not label or len(label)>100: raise ValueError()
-        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(bool(r.get("included"))),a))
+        role=r.get("role",registry(db)[a]["role"])
+        if role not in ("ordinary","mortgage_reserve") or (role=="mortgage_reserve" and registry(db)[a]["bank"]=="Swisscard"): raise ValueError()
+        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(bool(r.get("included")) or role=="mortgage_reserve"),a))
+        if role=="ordinary": db.execute("delete from account_role where ac=?",(a,))
+        else: db.execute("insert or replace into account_role values(?,?)",(a,role))
     elif action == "dismiss":
         if r["key"] not in {x["key"] for x in recurring(data)}: raise ValueError()
         db.execute("insert or replace into recurring_reviews values(?,'dismissed',null)",(r["key"],))
@@ -549,12 +569,12 @@ def register(app, path, types, coverage):
                 cutoff=min(today,(date.fromisoformat(shift(h,1)+"-01")-timedelta(days=1)).isoformat())
                 pos,t=snapshot(db,cutoff)
                 f["cash"]=t["cash"]
-                f["has_cash"]=any(a in pos and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in pos
+                f["has_cash"]=any(a in pos and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in pos
                 f["wealth"]=t["free"] if f["has_cash"] or any(a in pos for a in ("VIAC A","VIAC B","Weitere Anlagen")) else None
                 history.append(f)
             account_cutoff=min(today,(date.fromisoformat(shift(m,1)+"-01")-timedelta(days=1)).isoformat())
             selected_positions,_=snapshot(db,account_cutoff)
-            has_cash=any(a in positions and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
+            has_cash=any(a in positions and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
             month_forecast=next((x for x in future if x["month"]==m),None)
             # The steering timeline has a fixed rolling window like AJ Finance.
             # Missing Actuals are deliberately null, not zero.
@@ -575,7 +595,7 @@ def register(app, path, types, coverage):
             low=min(horizon_future,key=lambda f:f["cash"],default=None)
             first_negative=next((f["month"] for f in horizon_future if f["cash"]<0),None)
             _,selected_total=snapshot(db,account_cutoff)
-            selected_has_cash=any(a in selected_positions and r["included"] and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in selected_positions
+            selected_has_cash=any(a in selected_positions and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in selected_positions
             # A selectable month has a direct URL, so chart and table drilldowns can share it.
             month_options=sorted(set([m]+list(actual_months)+[f["month"] for f in history]+[f["month"] for f in future[:horizon]]))
             if area == "export":

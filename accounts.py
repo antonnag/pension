@@ -7,6 +7,7 @@ create table if not exists account_registry(
  ac text primary key, bank text not null, identity text,
  label text not null, included integer not null default 1,
  unique(bank,identity));
+create table if not exists account_role(ac text primary key, role text not null);
 create table if not exists import_files(ac text, digest text, primary key(ac,digest));
 create table if not exists tx_flags(ac text,uid text,reason text,primary key(ac,uid));
 create table if not exists recurring_reviews(key text primary key,status text,entry_id integer);
@@ -26,7 +27,8 @@ def init(db):
                    (ac,ac.split()[0],identity[0] if identity else None,ac,int(ac not in LEGACY_EXCLUDED)))
 
 def registry(db):
-    return {r[0]:dict(ac=r[0],bank=r[1],identity=r[2],label=r[3],included=bool(r[4]))
+    roles=dict(db.execute("select ac,role from account_role")) if db.execute("select 1 from sqlite_master where name='account_role'").fetchone() else {}
+    return {r[0]:dict(ac=r[0],bank=r[1],identity=r[2],label=r[3],included=bool(r[4]),role=roles.get(r[0],"ordinary"))
             for r in db.execute("select ac,bank,identity,label,included from account_registry order by bank,label")}
 
 def excluded(db):
@@ -35,6 +37,10 @@ def excluded(db):
         return LEGACY_EXCLUDED.copy()
     reg=registry(db)
     return (LEGACY_EXCLUDED-set(reg)) | {a for a,r in reg.items() if not r["included"]}
+
+def reserve_accounts(db):
+    if not db.execute("select 1 from sqlite_master where name='account_registry'").fetchone(): return set()
+    return {a for a,r in registry(db).items() if r["included"] and r["role"]=="mortgage_reserve" and r["bank"]!="Swisscard"}
 
 def resolve(db,bank,identity,rows,choice='',label=''):
     accounts=registry(db)

@@ -12,7 +12,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Flowable, PageBreak
 
 from planning import snapshot, DEBT, LOCKED
-from accounts import registry, excluded
+from accounts import registry, excluded, reserve_accounts
 
 NAVY = colors.HexColor("#142C43")
 TEAL = colors.HexColor("#147B77")
@@ -24,8 +24,9 @@ def month_end(today, delta):
     y, m = divmod(today.year * 12 + today.month - 1 + delta, 12)
     return min(today, date(y, m + 1, monthrange(y, m + 1)[1]))
 
-def category(ac, separate):
+def category(ac, separate, reserves=()):
     if ac in separate: return "excluded"
+    if ac in reserves: return "reserve"
     if ac in DEBT: return "debt"
     if ac == "Immobilie": return "property"
     if ac in LOCKED: return "locked"
@@ -34,6 +35,7 @@ def category(ac, separate):
 
 def report_data(db, today):
     reg, separate = registry(db), excluded(db)
+    reserves=reserve_accounts(db)
     months = [month_end(today, i) for i in range(-5, 1)]
     points = []
     for cutoff in months:
@@ -41,17 +43,17 @@ def report_data(db, today):
         # Credit cards are liabilities only if explicitly entered as debt; no bank balance.
         pos = {a:v for a,v in pos.items() if reg.get(a, {}).get("bank") != "Swisscard"}
         scope = {a for a in pos if a not in separate}
-        totals = {k:sum(v[1] for a,v in pos.items() if category(a,separate)==k)
-                  for k in ("cash","invest","locked","property","debt","excluded")}
+        totals = {k:sum(v[1] for a,v in pos.items() if category(a,separate,reserves)==k)
+                  for k in ("cash","invest","locked","property","debt","excluded","reserve")}
         totals["free"] = totals["cash"] + totals["invest"]
-        totals["net"] = totals["free"] + totals["locked"] + totals["property"] - totals["debt"]
-        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope))
+        totals["net"] = totals["free"] + totals["reserve"] + totals["locked"] + totals["property"] - totals["debt"]
+        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope,reserves=reserves))
     keys = set().union(*(p["pos"] for p in points[1:]))
     keys.update(a for a,r in reg.items() if r["bank"]!="Swisscard")
-    groups = [(k,label,sorted((a for a in keys if category(a,separate)==k),
+    groups = [(k,label,sorted((a for a in keys if category(a,separate,reserves)==k),
                 key=lambda a:(reg.get(a,{}).get("label",a).casefold(),a)))
               for k,label in [("cash","Bankkonten und Bargeld"),("invest","Freie Anlagen"),
-                  ("locked","Gebundene Vorsorge"),("property","Immobilien"),
+                  ("reserve","Hypothekenreserve · zweckgebunden"),("locked","Gebundene Vorsorge"),("property","Immobilien"),
                   ("debt","Schulden (Abzug)"),("excluded","Separat · nicht im Gesamtvermögen")]]
     return points, groups, {a:r["label"] for a,r in reg.items()}
 
@@ -126,7 +128,7 @@ def render_report(points, groups, labels, today, history=None):
     def e(txt): return escape(str(txt))
     def fmt(d): return d.strftime("%d.%m.%Y")
     def known(k,x):
-        cats={category(a,set()) for a in x["scope"]}
+        cats={category(a,set(),x.get("reserves",())) for a in x["scope"]}
         return bool(cats) if k=="net" else bool(cats & {"cash","invest"}) if k=="free" else k in cats
     def value(k,x=latest):
         return x["totals"][k] if known(k,x) else None
@@ -194,7 +196,7 @@ def render_report(points, groups, labels, today, history=None):
             # Two analytical cards.
             chart_w=w*.58-6; ax=chart_w+12; aw=w-ax
             rounded(0,0,chart_w,138,PALE); rounded(ax,0,aw,138,PALE)
-            txt(13,120,"Bankguthaben im Zeitverlauf",12,ink,True)
+            txt(13,120,"Freie Bankguthaben im Zeitverlauf",12,ink,True)
             txt(13,107,"CHF in Tausend · zuletzt erfasste Stände",8,grey)
             vals=[value("cash",x) for x in visible]; present=[v/100000 for v in vals if v is not None]
             left=56; right=chart_w-26; bottom=24; top=86
@@ -221,7 +223,7 @@ def render_report(points, groups, labels, today, history=None):
             txt(ax+13,120,"Vermögensaufteilung",12,ink,True)
             txt(ax+13,107,"Positive erfasste Vermögenswerte · ohne Schulden",8,grey)
             parts=[("Bankguthaben","cash",NAVY),("Freie Anlagen","invest",TEAL),
-                   ("Gebundene Vorsorge","locked",gold),("Immobilien","property",colors.HexColor("#809BAB"))]
+                   ("Hypothekenreserve","reserve",colors.HexColor("#A76A4B")),("Gebundene Vorsorge","locked",gold),("Immobilien","property",colors.HexColor("#809BAB"))]
             parts=[(label,k,col,value(k)) for label,k,col in parts if value(k) is not None]
             denom=sum(v for _,_,_,v in parts if v>0)
             cursor=ax+13; bw=aw-26
@@ -230,7 +232,7 @@ def render_report(points, groups, labels, today, history=None):
                     if v<=0:continue
                     seg=bw*v/denom;c.setFillColor(col);c.rect(cursor,88,seg,10,fill=1,stroke=0);cursor+=seg
             for i,(label,k,col,v) in enumerate(parts):
-                y=70-i*17; c.setFillColor(col);c.roundRect(ax+13,y-1,8,8,2,fill=1,stroke=0)
+                y=70-i*15; c.setFillColor(col);c.roundRect(ax+13,y-1,8,8,2,fill=1,stroke=0)
                 txt(ax+27,y,label,9,ink)
                 txt(ax+aw-63,y,money(v),9,ink,True,True)
                 txt(ax+aw-13,y,f"{max(0,v)/denom*100:.2f} %" if denom else "–",8,grey,False,True)
@@ -242,14 +244,14 @@ def render_report(points, groups, labels, today, history=None):
            p("<b>Monatliche Vermögensbilanz</b>",ParagraphStyle("sec",parent=small,fontSize=12,leading=15)),Spacer(1,5)]
     summary=[headers]
     for k,l in [("cash","Bankkonten / Bargeld"),("invest","Freie Anlagen"),("free","Frei verfügbar"),
-                ("locked","Gebundene Vorsorge"),("property","Immobilien"),("debt","Schulden (Abzug)"),("net","Nettovermögen erfasst")]:
+                ("reserve","Hypothekenreserve"),("locked","Gebundene Vorsorge"),("property","Immobilien"),("debt","Schulden (Abzug)"),("net","Nettovermögen erfasst")]:
         summary.append([p(l,strong if k in ("free","net") else small)]+[amount_cell(shown(k,value(k,x)),bold=k in ("free","net") or x is latest) for x in visible])
     changes=[]
     for prev,cur in zip(points,visible):
         changes.append(p("n. v. / Datenbasis",cell) if not prev["scope"] or prev["scope"]!=cur["scope"] else amount_cell(cur["totals"]["net"]-prev["totals"]["net"],signed=True,bold=cur is latest))
     summary.append([p("Veränderung zum Vormonat",strong)]+changes)
-    story += [table(summary,compact=True,subtotal=(3,),emphasis=(7,)),Spacer(1,5),
-              p("Fehlende Positionen (–) sind keine Nullbeträge. Monatsveränderungen nur bei gleicher erfasster Positionsmenge; keine Renditeberechnung. Immobilien und Schulden nur soweit erfasst. Der laufende Monat ist vorläufig.",body)]
+    story += [table(summary,compact=True,subtotal=(3,),emphasis=(8,)),Spacer(1,5),
+              p("Fehlende Positionen (–) sind keine Nullbeträge. Monatsveränderungen nur bei gleicher erfasster Positionsmenge; keine Renditeberechnung. Hypothekenreserve ist zweckgebunden und nur im Nettovermögen enthalten. Immobilien und Schulden nur soweit erfasst. Der laufende Monat ist vorläufig.",body)]
     # Separate analytical page: recorded balances and invested cash flows are
     # deliberately different series, so deposits never masquerade as market gains.
     history=history or []
@@ -285,7 +287,7 @@ def render_report(points, groups, labels, today, history=None):
             dates=sorted(set(x["cutoff"] for x in visible)|set(x["cutoff"] for x in history))
             vp={x["cutoff"]:x for x in visible}
             hp={x["cutoff"]:x for x in history}
-            cash_scopes=[{a for a in vp[d]["scope"] if category(a,set())=="cash"} if d in vp else None for d in dates]
+            cash_scopes=[{a for a in vp[d]["scope"] if category(a,set(),vp[d].get("reserves",()))=="cash"} if d in vp else None for d in dates]
             blue=colors.HexColor("#597F9D")
             orange=colors.HexColor("#BA7E31")
             series=[
