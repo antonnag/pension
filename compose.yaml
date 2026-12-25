@@ -1,0 +1,22 @@
+services:
+  retirement:
+    image: ${IMAGE:-ghcr.io/antonnag/pension:latest}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${PORT:-3003}:8080"
+    environment:
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+    volumes:
+      - retirement_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health',timeout=4)"]
+      interval: 30s
+      retries: 3
+volumes:
+  retirement_data:
