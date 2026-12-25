@@ -56,8 +56,11 @@ def report_data(db, today):
     return points, groups, {a:r["label"] for a,r in reg.items()}
 
 def money(v, signed=False):
+    """Swiss CHF presentation, exact integer cents, neutral zero."""
     if v is None: return "–"
-    return f"{v/100:{'+' if signed else ''},.2f}".replace(",", "’")
+    francs, cents = divmod(abs(v),100)
+    sign = "-" if v < 0 else "+" if signed and v > 0 else ""
+    return sign + format(francs,",d").replace(",", "’") + f".{cents:02d}"
 
 def investment_history(db, today):
     """VIAC Invest cash flows, not historical market prices. Account scope is explicit."""
@@ -106,12 +109,15 @@ def render_report(points, groups, labels, today, history=None):
                             author="AJ Pension", allowSplitting=1)
     ink = colors.HexColor("#172D3C")
     grey = colors.HexColor("#526575")
-    line = colors.HexColor("#DCE6E9")
-    mint = colors.HexColor("#E6F3EF")
+    line = colors.HexColor("#CDD8DF")
+    mint = colors.HexColor("#E5EFED")
+    positive = colors.HexColor("#256649")
+    negative = colors.HexColor("#A13D38")
+    current_bg = colors.HexColor("#EFF5F8")
     gold = colors.HexColor("#B99B61")
-    title = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=24, leading=28, textColor=ink)
+    title = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=23, leading=28, textColor=ink)
     body = ParagraphStyle("body", fontName="Helvetica", fontSize=9, leading=12, textColor=grey)
-    small = ParagraphStyle("small", fontName="Helvetica", fontSize=9, leading=11, textColor=ink)
+    small = ParagraphStyle("small", fontName="Helvetica", fontSize=9.3, leading=11, textColor=ink)
     cell = ParagraphStyle("cell", parent=small, alignment=TA_RIGHT)
     white = ParagraphStyle("white", parent=small, textColor=WHITE, fontName="Helvetica-Bold")
     group_style = ParagraphStyle("group", parent=small, textColor=TEAL, fontName="Helvetica-Bold")
@@ -124,31 +130,45 @@ def render_report(points, groups, labels, today, history=None):
         return bool(cats) if k=="net" else bool(cats & {"cash","invest"}) if k=="free" else k in cats
     def value(k,x=latest):
         return x["totals"][k] if known(k,x) else None
-    def balance(v, cutoff):
+    def amount_cell(v, signed=False, bold=False):
+        col = negative if v is not None and v < 0 else positive if signed and v is not None and v > 0 else grey if v is None else ink
+        return p(f'<font color="{col.hexval()}">{("<b>" if bold else "")+e(money(v,signed))+("</b>" if bold else "")}</font>',cell)
+    def shown(k,v):
+        return -v if k=="debt" and v is not None else v
+    def balance(v, cutoff, k="cash", bold=False):
         if v is None: return p("–",cell)
         d,amount,_=v
         old=(cutoff-date.fromisoformat(d)).days>62
         note=fmt(date.fromisoformat(d)) + (" *" if old else "")
-        return p(f"{e(money(amount))}<br/><font color='#526575' size='7.5'>{note}</font>",cell)
+        value=shown(k,amount)
+        color="#A13D38" if value<0 else "#172D3C"
+        date_color="#946A30" if old else "#526575"
+        val=e(money(value))
+        if bold:val="<b>"+val+"</b>"
+        return p(f"<font color='{color}'>{val}</font><br/><font color='{date_color}' size='7.5'>{note}</font>",cell)
     width=doc.width-12
     widths=[185]+[(width-185)/5]*5
-    headers=[p("Position / CHF",white)]+[p(fmt(x["cutoff"]),ParagraphStyle("datehead",parent=white,alignment=TA_RIGHT)) for x in visible]
-    def table(rows, compact=False, group_rows=(), emphasis=()):
-        t=Table(rows,colWidths=widths,repeatRows=1,hAlign="LEFT")
+    headers=[p("Position | CHF",white)]+[p(fmt(x["cutoff"]),ParagraphStyle("datehead",parent=white,alignment=TA_RIGHT)) for x in visible]
+    def table(rows, compact=False, group_rows=(), emphasis=(), subtotal=(), col_widths=None, current_col=-1):
+        t=Table(rows,colWidths=col_widths or widths,repeatRows=1,hAlign="LEFT")
         cmds=[("VALIGN",(0,0),(-1,-1),"MIDDLE"),
               ("TOPPADDING",(0,0),(-1,-1),1.6 if compact else 3),
               ("BOTTOMPADDING",(0,0),(-1,-1),1.6 if compact else 3),
               ("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),
               ("LINEBELOW",(0,0),(-1,-1),.35,line),
-              ("ROWBACKGROUNDS",(0,1),(-1,-1),[WHITE,PALE]),
+              ("ROWBACKGROUNDS",(0,1),(-1,-1),[WHITE,colors.HexColor("#F7F9FA")]),
+              ("BACKGROUND",(current_col,1),(current_col,-1),current_bg),
               ("BACKGROUND",(0,0),(-1,0),NAVY),
+              ("BACKGROUND",(current_col,0),(current_col,0),TEAL),
               ("TOPPADDING",(0,0),(-1,0),6),("BOTTOMPADDING",(0,0),(-1,0),6)]
         for n in group_rows:
-            cmds += [("BACKGROUND",(0,n),(-1,n),mint),("SPAN",(0,n),(-1,n)),
+            cmds += [("BACKGROUND",(0,n),(-1,n),mint),("LINEABOVE",(0,n),(-1,n),.5,line),
                      ("TOPPADDING",(0,n),(-1,n),4),("BOTTOMPADDING",(0,n),(-1,n),4),
                      ("NOSPLIT",(0,n),(-1,n+1))]
+        for n in subtotal:
+            cmds += [("BACKGROUND",(0,n),(-1,n),colors.HexColor("#EAF0F4")),("LINEABOVE",(0,n),(-1,n),.6,line)]
         for n in emphasis:
-            cmds += [("BACKGROUND",(0,n),(-1,n),mint),("LINEABOVE",(0,n),(-1,n),.6,TEAL)]
+            cmds += [("BACKGROUND",(0,n),(-1,n),mint),("LINEABOVE",(0,n),(-1,n),.85,TEAL),("LINEBELOW",(0,n),(-1,n),.65,TEAL)]
         t.setStyle(TableStyle(cmds)); return t
 
     class Overview(Flowable):
@@ -212,7 +232,8 @@ def render_report(points, groups, labels, today, history=None):
             for i,(label,k,col,v) in enumerate(parts):
                 y=70-i*17; c.setFillColor(col);c.roundRect(ax+13,y-1,8,8,2,fill=1,stroke=0)
                 txt(ax+27,y,label,9,ink)
-                txt(ax+aw-13,y,money(v),9,ink,True,True)
+                txt(ax+aw-63,y,money(v),9,ink,True,True)
+                txt(ax+aw-13,y,f"{max(0,v)/denom*100:.2f} %" if denom else "–",8,grey,False,True)
             if not parts:txt(ax+13,62,"Keine erfassten Werte.",10,grey)
 
     story=[p("Vermögensübersicht",title),
@@ -222,12 +243,12 @@ def render_report(points, groups, labels, today, history=None):
     summary=[headers]
     for k,l in [("cash","Bankkonten / Bargeld"),("invest","Freie Anlagen"),("free","Frei verfügbar"),
                 ("locked","Gebundene Vorsorge"),("property","Immobilien"),("debt","Schulden (Abzug)"),("net","Nettovermögen erfasst")]:
-        summary.append([p(l,strong if k=="net" else small)]+[p(e(money(value(k,x))),cell) for x in visible])
+        summary.append([p(l,strong if k in ("free","net") else small)]+[amount_cell(shown(k,value(k,x)),bold=k in ("free","net") or x is latest) for x in visible])
     changes=[]
     for prev,cur in zip(points,visible):
-        changes.append(p("n. v. / Datenbasis" if not prev["scope"] or prev["scope"]!=cur["scope"] else e(money(cur["totals"]["net"]-prev["totals"]["net"],True)),cell))
+        changes.append(p("n. v. / Datenbasis",cell) if not prev["scope"] or prev["scope"]!=cur["scope"] else amount_cell(cur["totals"]["net"]-prev["totals"]["net"],signed=True,bold=cur is latest))
     summary.append([p("Veränderung zum Vormonat",strong)]+changes)
-    story += [table(summary,compact=True,emphasis=(7,)),Spacer(1,5),
+    story += [table(summary,compact=True,subtotal=(3,),emphasis=(7,)),Spacer(1,5),
               p("Fehlende Positionen (–) sind keine Nullbeträge. Monatsveränderungen nur bei gleicher erfasster Positionsmenge; keine Renditeberechnung. Immobilien und Schulden nur soweit erfasst. Der laufende Monat ist vorläufig.",body)]
     # Separate analytical page: recorded balances and invested cash flows are
     # deliberately different series, so deposits never masquerade as market gains.
@@ -327,7 +348,7 @@ def render_report(points, groups, labels, today, history=None):
                 txt(x,120,"Gewinn / Verlust (VIAC)" if reported else "Differenz zum Depotwert",9,grey)
                 txt(x,101,money(gain,True),14,gaincol,True)
                 if basis>0:
-                    pct=f"{gain/basis*100:+.2f}%"
+                    pct=f"{gain/basis*100:+.2f} %" if gain else "0.00 %"
                     txt(x,83,pct,12,gaincol,True)
                     txt(x,69,"Gewinn / Kapital (einfach)" if reported else "Differenz / Nettozahlungen",8,grey)
                     txt(x,55,"Keine zeitgewichtete Rendite",7.5,grey)
@@ -336,33 +357,41 @@ def render_report(points, groups, labels, today, history=None):
                 txt(x,147,"für Kapital und Wertzuwachs.",8,grey)
     story += [PageBreak(),p("Vermögensentwicklung",title),
               p("Kapitalaufbau durch regelmässige Einzahlungen und tatsächlich erfasste Depotwerte.",body),Spacer(1,10),Trends(),Spacer(1,8)]
-    # Latest matched cash-flow series and VIAC reported gain are separate.
-    h=history[-1] if history else {}
-    kpi=[
-        ("Nettozahlungen an VIAC",h.get("deposits")),
-        ("VIAC-Depotwert",h.get("portfolio")),
-        ("VIAC-Gewinn / Verlust (gemeldet)",h["gain"]) if h.get("gain") is not None else ("Depotwert minus Nettozahlungen",h["portfolio"]-h["deposits"] if h.get("portfolio") is not None and h.get("deposits") is not None else None)]
-    cells=[p(f"<font color='#526575' size='8'>{e(label)}</font><br/><font size='15'><b>{e(money(v))}</b></font>",
-             ParagraphStyle("trendkpi",parent=small,leading=19)) for label,v in kpi]
-    t=Table([cells],colWidths=[width/3]*3,hAlign="LEFT")
-    t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),mint),("TOPPADDING",(0,0),(-1,-1),7),("BOTTOMPADDING",(0,0),(-1,-1),7)]))
-    story += [t,Spacer(1,8),
-              p("<b>Lesart:</b> Bank + VIAC-Nettozahlungen ist eine Kapitalbasis aus den importierten Zahlungen, kein historischer Marktwert und kein vollständiges Nettovermögen. Linien im Gesamtvermögen werden bei veränderter Positionsmenge unterbrochen. VIAC-Depotwerte werden nur in Monaten mit erfasstem Stand aller bekannten VIAC-Portfolios dargestellt. Fehlende Historie bleibt offen; keine Rückrechnung von Renditen. Gewinn / Kapital ist eine einfache Quote, keine zeitgewichtete Rendite. Eine Differenz zu Nettozahlungen ist kein Renditenachweis.",body),
-              Spacer(1,4),p("Nettozahlungen = Belastungen minus Gutschriften mit eindeutigem Buchungstext VIAC Invest AG auf einbezogenen Bankkonten. Die Kurve hängt von der Vollständigkeit der Importe ab; andere Anlagen und Säule 3a sind darin nicht enthalten.",body)]
+    # Avoid repeating the VIAC KPI inset: report the five monthly cash flows.
+    monthly=[headers]
+    monthly.append([p("VIAC-Nettozahlungen / Monat",strong)]+[amount_cell(by_month.get(x["cutoff"].strftime("%Y-%m"),{}).get("monthly"),signed=True,bold=x is latest) for x in visible])
+    monthly.append([p("VIAC-Nettozahlungen kumuliert",strong)]+[amount_cell(by_month.get(x["cutoff"].strftime("%Y-%m"),{}).get("deposits"),bold=True) for x in visible])
+    story += [table(monthly,compact=True,subtotal=(2,)),Spacer(1,7),
+              p("<b>Lesart:</b> Bank + VIAC-Nettozahlungen ist eine Kapitalbasis aus importierten Zahlungen, kein historischer Marktwert und kein vollständiges Nettovermögen. Linien bei veränderter Positionsmenge unterbrochen. VIAC-Depotwerte nur bei erfassten Ständen aller bekannten Portfolios. Gewinn / Kapital ist eine einfache Quote, keine zeitgewichtete Rendite. Eine Differenz zu Nettozahlungen ist kein Renditenachweis.",body),
+              Spacer(1,4),p("Nettozahlungen = Belastungen minus Gutschriften mit Buchungstext VIAC Invest AG auf einbezogenen Bankkonten. Andere Anlagen und Säule 3a sind hierin nicht enthalten. Fehlende Import- oder Depotdaten werden nicht geschätzt.",body)]
     story += [PageBreak(),p("Konten & Anlagen",title),
               p("Monatliche Salden je Position · unter jedem Betrag steht das tatsächliche Saldodatum.",body),Spacer(1,9)]
-    rows=[headers]; group_rows=[]
+    detail_widths=[158]+[(width-158)/6]*6
+    detail_headers=headers+[p("Δ Vormonat",ParagraphStyle("deltahead",parent=white,alignment=TA_RIGHT))]
+    rows=[detail_headers]; group_rows=[]
+    def group_value(k,keys,x):
+        vals=[x["pos"][a][1] for a in keys if a in x["pos"]]
+        return shown(k,sum(vals)) if vals else None
+    def change(k,a):
+        previous=visible[-2]["pos"].get(a);current=latest["pos"].get(a)
+        if not previous or not current or previous[0]==current[0]:return None
+        return shown(k,current[1])-shown(k,previous[1])
     for k,label,keys in groups:
         if not keys:continue
-        group_rows.append(len(rows));rows.append([p(e(label),group_style)]+[""]*5)
+        prior={a for a in keys if a in visible[-2]["pos"]}
+        now={a for a in keys if a in latest["pos"]}
+        diffs=[change(k,a) for a in now]
+        subtotal_delta=sum(diffs) if now and now==prior and all(d is not None for d in diffs) else None
+        group_rows.append(len(rows))
+        rows.append([p(e(label),group_style)]+[amount_cell(group_value(k,keys,x),bold=True) for x in visible]+[amount_cell(subtotal_delta,signed=True,bold=True)])
         for a in keys:
-            rows.append([p(e(labels.get(a,a)),small)]+[balance(x["pos"].get(a),x["cutoff"]) for x in visible])
-    story += [table(rows,compact=True,group_rows=group_rows),Spacer(1,7),
-              p("* Saldostand älter als 62 Tage. Fortgeschriebene Stände und unterschiedliche Importdaten können Veränderungen verzerren; keine Hochrechnung. Separate Konten und Kreditkartenabrechnungen werden nicht zum Vermögen addiert.",body)]
+            rows.append([p(e(labels.get(a,a)),small)]+[balance(x["pos"].get(a),x["cutoff"],k,x is latest) for x in visible]+[amount_cell(change(k,a),signed=True)])
+    story += [table(rows,compact=True,group_rows=group_rows,col_widths=detail_widths,current_col=-2),Spacer(1,7),
+              p("* Saldodaten älter als 62 Tage. Δ = Veränderung zum Vormonat nur bei neuem Saldodatum; Gruppendifferenz nur bei durchgehend vergleichbaren Positionen. – = fehlende oder nicht vergleichbare Werte, nicht CHF 0.00. Separate Konten und Kreditkarten werden nicht zum Vermögen addiert.",body)]
     def footer(canvas,doc):
         w,h=landscape(A4);canvas.setStrokeColor(TEAL);canvas.setLineWidth(1.2);canvas.line(31,h-29,w-31,h-29)
         canvas.setFillColor(ink);canvas.setFont("Helvetica-Bold",9);canvas.drawString(31,h-20,"AJ PENSION")
-        canvas.setFillColor(grey);canvas.setFont("Helvetica",8);canvas.drawRightString(w-31,h-20,"Vermögensreport  |  "+fmt(today))
+        canvas.setFillColor(grey);canvas.setFont("Helvetica",8);canvas.drawRightString(w-31,h-20,"PRIVATE WEALTH  |  STICHTAG  "+fmt(today)+"  |  CHF")
         canvas.setStrokeColor(line);canvas.line(31,28,w-31,28)
         canvas.drawString(31,16,"Vertraulich · Private Finanzübersicht");canvas.drawRightString(w-31,16,f"Seite {doc.page}")
     doc.build(story,onFirstPage=footer,onLaterPages=footer)

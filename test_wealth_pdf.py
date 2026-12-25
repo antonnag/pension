@@ -3,11 +3,18 @@ import sqlite3
 import unittest
 from datetime import date
 from pypdf import PdfReader
-from wealth_pdf import build_pdf, report_data, month_end, investment_history
+from wealth_pdf import build_pdf, report_data, month_end, investment_history, money
 from planning import SCHEMA
 from accounts import SCHEMA as ACCOUNT_SCHEMA
 
 class WealthPDF(unittest.TestCase):
+    def test_chf_format_exact_and_signed(self):
+        self.assertEqual(money(51992487),"519’924.87")
+        self.assertEqual(money(-185415,True),"-1’854.15")
+        self.assertEqual(money(55684,True),"+556.84")
+        self.assertEqual(money(0,True),"0.00")
+        self.assertEqual(money(None),"–")
+        self.assertEqual(money(999999999999999999),"9’999’999’999’999’999.99")
     def test_report_history_scope_exclusion_and_download(self):
         with sqlite3.connect(":memory:") as db:
             db.executescript(SCHEMA + ACCOUNT_SCHEMA + "create table vi(p,d,v,g,perf);")
@@ -33,7 +40,7 @@ class WealthPDF(unittest.TestCase):
             self.assertNotIn("VIAC A",points[-2]["pos"])
             reader=PdfReader(io.BytesIO(build_pdf(db,date(2026,12,25))))
             text="\n".join(p.extract_text() for p in reader.pages)
-            for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","+500.00"):
+            for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","+500.00","∆ Vormonat","+300.00"):
                 self.assertIn(value,text)
             self.assertNotIn("Kreditkarte\n",text)
     def test_viac_payments_are_not_historical_market_values(self):
@@ -60,7 +67,7 @@ class WealthPDF(unittest.TestCase):
             self.assertEqual(history[-1]["portfolio"],280000)
             self.assertEqual(history[-1]["gain"],3000)
             text=" ".join(p.extract_text() for p in PdfReader(io.BytesIO(build_pdf(db,date(2026,12,25)))).pages)
-            for label in ["Vermögensentwicklung","2’500.00","2’800.00","2’770.00","+1.08%","Gewinn / Kapital (einfach)"]:
+            for label in ["Vermögensentwicklung","2’500.00","2’800.00","2’770.00","+1.08 %","Gewinn / Kapital (einfach)"]:
                 self.assertIn(label,text)
     def test_authenticated_attachment(self):
         from test_app import app
