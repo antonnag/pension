@@ -60,7 +60,7 @@ class WealthPDF(unittest.TestCase):
             self.assertEqual(history[-1]["portfolio"],280000)
             self.assertEqual(history[-1]["gain"],3000)
             text=" ".join(p.extract_text() for p in PdfReader(io.BytesIO(build_pdf(db,date(2026,12,25)))).pages)
-            for label in ["Vermögensentwicklung","2’500.00","2’800.00"]:
+            for label in ["Vermögensentwicklung","2’500.00","2’800.00","2’770.00","+1.08%","Gewinn / Kapital (einfach)"]:
                 self.assertIn(label,text)
     def test_authenticated_attachment(self):
         from test_app import app

@@ -238,62 +238,104 @@ def render_report(points, groups, labels, today, history=None):
         d=h.get("deposits")
         b=value("cash",x)
         return b+d if b is not None and d is not None else None
+    # All series share a CHF axis and a common calendar. The VIAC detail uses
+    # a separate proportional bar inside the graphic to make the small gain visible.
+    def viac_breakdown(h):
+        market=h.get("portfolio")
+        reported=h.get("gain")
+        paid=h.get("deposits")
+        if market is not None and reported is not None:
+            return market-reported,reported,True
+        if market is not None and paid is not None:
+            return paid,market-paid,False
+        return None,None,False
+
     class Trends(Flowable):
         def __init__(self):
-            Flowable.__init__(self);self.width=width;self.height=286
+            Flowable.__init__(self);self.width=width;self.height=310
         def draw(self):
             c=self.canv; w=self.width
             def txt(x,y,s,size=9,color=ink,bold=False,align="left"):
                 c.setFillColor(color);c.setFont("Helvetica-Bold" if bold else "Helvetica",size)
                 {"left":c.drawString,"right":c.drawRightString,"center":c.drawCentredString}[align](x,y,str(s))
-            def chart(x,y,cw,h,title,subtitle,months,series):
-                c.setFillColor(PALE);c.roundRect(x,y,cw,h,8,fill=1,stroke=0)
-                txt(x+14,y+h-19,title,12,ink,True)
-                txt(x+14,y+h-33,subtitle,8,grey)
-                allvals=[v/100000 for _,_,vals,_ in series for v in vals if v is not None]
-                if not allvals:
-                    txt(x+14,y+h/2,"Keine historischen Werte erfasst.",10,grey);return
-                left=x+43;right=x+cw-21;bottom=y+60;top=y+h-52
-                lo=min(0,min(allvals)); hi=max(allvals); span=max(hi-lo,1);hi+=span*.08
+            c.setFillColor(PALE);c.roundRect(0,0,w,310,8,fill=1,stroke=0)
+            txt(14,291,"Gesamtvermögen, Bankguthaben und freie Anlagen",13,ink,True)
+            txt(14,276,"Gemeinsame CHF-Achse (in Tausend) · erfasste Werte und Nettozahlungen",8,grey)
+            dates=sorted(set(x["cutoff"] for x in visible)|set(x["cutoff"] for x in history))
+            vp={x["cutoff"]:x for x in visible}
+            hp={x["cutoff"]:x for x in history}
+            cash_scopes=[{a for a in vp[d]["scope"] if category(a,set())=="cash"} if d in vp else None for d in dates]
+            blue=colors.HexColor("#597F9D")
+            orange=colors.HexColor("#BA7E31")
+            series=[
+               ("Nettovermögen erfasst",NAVY,[value("net",vp[d]) if d in vp else None for d in dates],[vp[d]["scope"] if d in vp else None for d in dates],False),
+               ("Bank + VIAC-Nettozahlungen",blue,[capital_basis(vp[d]) if d in vp else None for d in dates],cash_scopes,True),
+               ("Bankguthaben",grey,[value("cash",vp[d]) if d in vp else None for d in dates],cash_scopes,False),
+               ("VIAC-Nettozahlungen kumuliert",TEAL,[hp.get(d,{}).get("deposits") for d in dates],None,False),
+               ("VIAC-Depotwert erfasst",orange,[hp.get(d,{}).get("portfolio") for d in dates],None,False)]
+            chart_w=w*.72
+            left=44; right=chart_w-15; bottom=82; top=258
+            vals=[v/100000 for _,_,vs,_,_ in series for v in vs if v is not None]
+            if vals:
+                lo=min(0,min(vals));hi=max(0,max(vals));hi+=max(hi-lo,1)*.08
                 for j in range(5):
-                    yy=bottom+(top-bottom)*j/4
-                    c.setStrokeColor(line);c.setLineWidth(.5);c.line(left,yy,right,yy)
-                    txt(left-5,yy-3,f"{lo+(hi-lo)*j/4:,.0f}".replace(",","’"),8,grey,align="right")
-                xs=[left+(right-left)*i/max(len(months)-1,1) for i in range(len(months))]
-                for i,(xx,m) in enumerate(zip(xs,months)):
-                    if len(months)<=8 or i%2==0 or i==len(months)-1:txt(xx,bottom-15,m.strftime("%m/%y"),7.5,grey,align="center")
-                for li,(name,col,vals,scopes) in enumerate(series):
-                    xy=[None if v is None else (xx,bottom+(v/100000-lo)/(hi-lo)*(top-bottom)) for xx,v in zip(xs,vals)]
-                    c.setStrokeColor(col);c.setLineWidth(1.7)
-                    if li: c.setDash(3,2)
-                    for i,(a,b) in enumerate(zip(xy,xy[1:])):
+                    y=bottom+(top-bottom)*j/4
+                    c.setStrokeColor(line);c.setLineWidth(.5);c.line(left,y,right,y)
+                    txt(left-5,y-3,f"{lo+(hi-lo)*j/4:,.0f}".replace(",","’"),8,grey,align="right")
+                xs=[left+(right-left)*i/max(len(dates)-1,1) for i in range(len(dates))]
+                for xx,d in zip(xs,dates):txt(xx,bottom-15,d.strftime("%m/%y"),7.5,grey,align="center")
+                for name,col,vs,scopes,dashed in series:
+                    coords=[None if v is None else (xx,bottom+(v/100000-lo)/(hi-lo)*(top-bottom)) for xx,v in zip(xs,vs)]
+                    c.setStrokeColor(col);c.setLineWidth(1.9)
+                    if dashed:c.setDash(4,3)
+                    for i,(a,b) in enumerate(zip(coords,coords[1:])):
                         if a and b and (scopes is None or scopes[i]==scopes[i+1]):c.line(*a,*b)
                     c.setDash()
-                    for pair in xy:
-                        if pair:
-                            c.setFillColor(col);c.circle(*pair,2.7,fill=1,stroke=0)
-                    # Legend, including the last observed value and its month.
-                    observed=[(m,v) for m,v in zip(months,vals) if v is not None]
-                    ly=y+22-li*12
-                    c.setFillColor(col);c.roundRect(x+14,ly-1,8,8,2,fill=1,stroke=0)
-                    txt(x+28,ly,name,8,ink)
-                    if observed:
-                        m,v=observed[-1];txt(x+cw-13,ly,money(v)+" ("+m.strftime("%m/%y")+")",8,ink,True,align="right")
-                    else:txt(x+cw-13,ly,"Keine Werte",8,grey,align="right")
-            cw=(w-12)/2
-            chart(0,0,cw,286,"Gesamtvermögen","CHF in Tausend · getrennte Datenreihen",
-                  [x["cutoff"] for x in visible],[
-                    ("Nettovermögen erfasst",NAVY,[value("net",x) for x in visible],[x["scope"] for x in visible]),
-                    ("Bank + VIAC-Nettozahlungen",TEAL,[capital_basis(x) for x in visible],
-                        [{a for a in x["scope"] if category(a,set())=="cash"} for x in visible])])
-            dep=[x.get("deposits") for x in history]
-            inv=[x.get("portfolio") for x in history]
-            chart(cw+12,0,cw,286,"Freie Anlagen · VIAC","CHF in Tausend · erste erfasste Einzahlung (max. 12 Monate)",
-                  [x["cutoff"] for x in history],[
-                      ("Kumulierte Nettozahlungen",TEAL,dep,None),
-                      ("Erfasster VIAC-Depotwert",NAVY,inv,None)])
+                    for xy in coords:
+                        if xy:c.setFillColor(col);c.circle(*xy,2.8,fill=1,stroke=0)
+            else:txt(18,170,"Keine Werte erfasst.",10,grey)
+            for i,(name,col,vs,_,_) in enumerate(series):
+                ly=54-i*10
+                c.setFillColor(col);c.roundRect(14,ly-1,8,8,2,fill=1,stroke=0)
+                txt(27,ly,name,8,ink)
+                observed=[(d,v) for d,v in zip(dates,vs) if v is not None]
+                if observed:
+                    d,v=observed[-1];txt(chart_w-16,ly,money(v)+" ("+d.strftime("%m/%y")+")",8,ink,True,align="right")
+                else:txt(chart_w-16,ly,"Keine Werte",8,grey,align="right")
+            # Current investment breakdown. Only reported gains are labelled as gain.
+            x=chart_w+2; aw=w-x-12
+            c.setStrokeColor(line);c.line(x,15,x,260)
+            x+=12;aw-=12
+            h=history[-1] if history else {}
+            basis,gain,reported=viac_breakdown(h);market=h.get("portfolio")
+            txt(x,249,"VIAC aktuell",12,ink,True)
+            txt(x,235,h.get("cutoff",today).strftime("%d.%m.%Y"),8,grey)
+            txt(x,211,money(market),17,ink,True)
+            txt(x,198,"Depotwert CHF",8,grey)
+            if basis is not None and gain is not None:
+                if basis>0 and market is not None:
+                    # Positive gains extend capital; losses are marked separately.
+                    denom=max(basis,market)
+                    c.setFillColor(TEAL);c.roundRect(x,177,aw,10,3,fill=1,stroke=0)
+                    if gain>=0 and denom>0:
+                        c.setFillColor(colors.HexColor("#77AD87"));c.rect(x+aw*basis/denom,177,aw*gain/denom,10,fill=1,stroke=0)
+                    elif gain<0:
+                        c.setFillColor(colors.HexColor("#B96764"));c.rect(x+aw*max(0,market)/denom,177,aw*(1-max(0,market)/denom),10,fill=1,stroke=0)
+                txt(x,159,"Investiertes Kapital" if reported else "Importierte Nettozahlungen",9,grey)
+                txt(x,142,money(basis),14,TEAL,True)
+                gaincol=colors.HexColor("#256E4B") if gain>=0 else colors.HexColor("#A44843")
+                txt(x,120,"Gewinn / Verlust (VIAC)" if reported else "Differenz zum Depotwert",9,grey)
+                txt(x,101,money(gain,True),14,gaincol,True)
+                if basis>0:
+                    pct=f"{gain/basis*100:+.2f}%"
+                    txt(x,83,pct,12,gaincol,True)
+                    txt(x,69,"Gewinn / Kapital (einfach)" if reported else "Differenz / Nettozahlungen",8,grey)
+                    txt(x,55,"Keine zeitgewichtete Rendite",7.5,grey)
+            else:
+                txt(x,162,"Keine vollständigen Daten",9,grey)
+                txt(x,147,"für Kapital und Wertzuwachs.",8,grey)
     story += [PageBreak(),p("Vermögensentwicklung",title),
-              p("Kapitalaufbau durch regelmässige Einzahlungen und tatsächlich erfasste Depotwerte.",body),Spacer(1,10),Trends(),Spacer(1,10)]
+              p("Kapitalaufbau durch regelmässige Einzahlungen und tatsächlich erfasste Depotwerte.",body),Spacer(1,10),Trends(),Spacer(1,8)]
     # Latest matched cash-flow series and VIAC reported gain are separate.
     h=history[-1] if history else {}
     kpi=[
@@ -305,7 +347,7 @@ def render_report(points, groups, labels, today, history=None):
     t=Table([cells],colWidths=[width/3]*3,hAlign="LEFT")
     t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),mint),("TOPPADDING",(0,0),(-1,-1),7),("BOTTOMPADDING",(0,0),(-1,-1),7)]))
     story += [t,Spacer(1,8),
-              p("<b>Lesart:</b> Bank + VIAC-Nettozahlungen ist eine Kapitalbasis aus den importierten Zahlungen, kein historischer Marktwert und kein vollständiges Nettovermögen. Linien im Gesamtvermögen werden bei veränderter Positionsmenge unterbrochen. VIAC-Depotwerte werden nur in Monaten mit erfasstem Stand aller bekannten VIAC-Portfolios dargestellt. Fehlende Historie bleibt offen; keine Rückrechnung von Renditen. Eine Differenz zu Nettozahlungen ist kein Renditenachweis.",body),
+              p("<b>Lesart:</b> Bank + VIAC-Nettozahlungen ist eine Kapitalbasis aus den importierten Zahlungen, kein historischer Marktwert und kein vollständiges Nettovermögen. Linien im Gesamtvermögen werden bei veränderter Positionsmenge unterbrochen. VIAC-Depotwerte werden nur in Monaten mit erfasstem Stand aller bekannten VIAC-Portfolios dargestellt. Fehlende Historie bleibt offen; keine Rückrechnung von Renditen. Gewinn / Kapital ist eine einfache Quote, keine zeitgewichtete Rendite. Eine Differenz zu Nettozahlungen ist kein Renditenachweis.",body),
               Spacer(1,4),p("Nettozahlungen = Belastungen minus Gutschriften mit eindeutigem Buchungstext VIAC Invest AG auf einbezogenen Bankkonten. Die Kurve hängt von der Vollständigkeit der Importe ab; andere Anlagen und Säule 3a sind darin nicht enthalten.",body)]
     story += [PageBreak(),p("Konten & Anlagen",title),
               p("Monatliche Salden je Position · unter jedem Betrag steht das tatsächliche Saldodatum.",body),Spacer(1,9)]
