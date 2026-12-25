@@ -8,6 +8,20 @@ from flask import Flask, request, render_template, redirect, flash, abort, sessi
 from imports import read, keyed, day, cents
 
 app = Flask(__name__)
+APP_VERSION = "0.5.1"
+APP_REVISION = os.getenv("APP_REVISION", "local")
+BUILD_ID = APP_REVISION[:12] if APP_REVISION != "local" else "local"
+
+@app.context_processor
+def release_context():
+    return dict(app_version=APP_VERSION, app_revision=BUILD_ID,
+                asset_version=f"{APP_VERSION}-{BUILD_ID}")
+
+@app.get("/version")
+def version():
+    # Deployment diagnostic only; never expose configuration or household data.
+    return {"version": APP_VERSION, "revision": APP_REVISION}
+
 password = os.environ["APP_PASSWORD"]
 if len(password) < 8:
     raise RuntimeError("APP_PASSWORD braucht mindestens 8 Zeichen")

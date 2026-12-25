@@ -32,6 +32,17 @@ class Steering(unittest.TestCase):
         self.assertEqual(selected['cash'],selected['opening']+130000)
         self.assertEqual(next(f for f in rows if f['month']==shift(nextm,1))['flow'],200000)
 
+class Release(unittest.TestCase):
+    def test_version_and_assets(self):
+        from test_app import app
+        c=app.test_client()
+        r=c.get('/version')
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json['version'],'0.5.1')
+        self.assertIn(b'v0.5.1',c.get('/').data)
+        self.assertIn(b'finance.css?v=0.5.1-',c.get('/').data)
+        self.assertIn(b'steering.js?v=0.5.1-',c.get('/').data)
+
 class Breakdown(unittest.TestCase):
     def test_overrides_reconcile(self):
         entry=dict(label='Ferien',kind='Ferien',amount=40000,first='2027-01',last='2027-01',step=1)

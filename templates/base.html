@@ -1,11 +1,11 @@
 <!doctype html><html lang="de-CH" data-theme="dark"><head><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title|default('Pension')}} · AJ Pension</title>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('pension-theme')||'dark'}catch(e){}</script>
-<link rel=stylesheet href="/static/finance.css"><script src="/static/steering.js" defer></script></head><body>
+<link rel=stylesheet href="{{url_for('static',filename='finance.css',v=asset_version)}}"><script src="{{url_for('static',filename='steering.js',v=asset_version)}}" defer></script></head><body>
 {% macro fields(action) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=action value="{{action}}">{% endmacro %}
-<header class=topbar><a class=brand href="/"><span class=brand-mark>AJ</span><span><strong>AJ PENSION</strong><small>HOUSEHOLD STEERING · 0.5</small></span></a>
+<header class=topbar><a class=brand href="/"><span class=brand-mark>AJ</span><span><strong>AJ PENSION</strong><small>HOUSEHOLD STEERING</small></span></a>
 {% if session.ok %}<nav class=nav>{% for key,name in nav.items() %}<a href="/{{key}}" class="{{'active' if request.path=='/'+key else ''}}" {{'download' if key=='export' else ''}}>{{name}}</a>{% endfor %}</nav>{% endif %}
-<button id=theme type=button></button>
-{% if session.ok %}<form method=post action="/">{{fields('logout')}}<button>Abmelden</button></form>{% endif %}</header>
+<div class=header-actions><a class=version-badge href="/version" title="Build {{app_revision}}" aria-label="Version {{app_version}}, Build {{app_revision}}">v{{app_version}} <small>{{app_revision}}</small></a><button id=theme type=button></button>
+{% if session.ok %}<form method=post action="/">{{fields('logout')}}<button>Abmelden</button></form>{% endif %}</div></header>
 <main class=shell>{% for message in get_flashed_messages() %}<aside>{{message}}</aside>{% endfor %}{% block content %}{% endblock %}</main>
 <script>
 const el=document.documentElement,btn=document.querySelector('#theme');

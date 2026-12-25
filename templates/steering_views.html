@@ -10,6 +10,8 @@
 {% endmacro %}
 {% macro chart(kind,points) %}
 <canvas class=steering-chart data-kind="{{kind}}" data-points='{{points|tojson}}' data-area="{{area}}" data-horizon="{{horizon}}" data-selected="{{m}}" aria-label="{{'Monatlicher Cashflow' if kind=='cashflow' else 'Vermögensverlauf'}}"></canvas>
+<details class=chart-fallback><summary>Diagrammdaten als Tabelle</summary><div class=scroll><table><thead><tr><th>Monat</th><th>Phase</th>{% if kind=='cashflow' %}<th>Einnahmen</th><th>Ausgaben</th><th>Netto</th>{% else %}<th>CHF</th>{% endif %}</tr></thead><tbody>{% for p in points %}<tr><td><a href="/{{area}}?month={{p.month}}{% if area=='forecast' %}&months={{horizon}}{% endif %}#month-detail">{{p.month}}</a></td><td>{{p.phase|capitalize}}</td>{% if kind=='cashflow' %}{% for v in [p.income,p.expense,p.net] %}<td>{{v|chf if v is not none else '–'}}</td>{% endfor %}{% else %}<td>{{p.value|chf if p.value is not none else '–'}}</td>{% endif %}</tr>{% endfor %}</tbody></table></div></details>
+
 {% endmacro %}
 {% macro flow_chart() %}
 <section class="panel chart-panel"><div class=panel-head><div><h2>Monatlicher Cashflow</h2><small>3 Monate zurück · 8 Monate voraus</small></div><div class=chart-legend><span><i class=dot-income></i>Einnahmen</span><span><i class=dot-expense></i>Ausgaben</span><span><i class=dot-net></i>Netto</span><span><i class=dot-plan></i>Forecast</span></div></div>
