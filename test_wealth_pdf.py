@@ -43,6 +43,8 @@ class WealthPDF(unittest.TestCase):
             for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","+500.00","∆ Vormonat","+300.00"):
                 self.assertIn(value,text)
             self.assertNotIn("Kreditkarte\n",text)
+            self.assertIn("1’500",reader.pages[0].extract_text())
+            self.assertIn("1’800",reader.pages[1].extract_text())
     def test_viac_payments_are_not_historical_market_values(self):
         with sqlite3.connect(":memory:") as db:
             db.executescript(SCHEMA + ACCOUNT_SCHEMA + "create table vi(p,d,v,g,perf); create table tx(ac,uid,d,v,t,card,kind);")

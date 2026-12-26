@@ -154,8 +154,8 @@ def render_report(points, groups, labels, today, history=None):
     def table(rows, compact=False, group_rows=(), emphasis=(), subtotal=(), col_widths=None, current_col=-1):
         t=Table(rows,colWidths=col_widths or widths,repeatRows=1,hAlign="LEFT")
         cmds=[("VALIGN",(0,0),(-1,-1),"MIDDLE"),
-              ("TOPPADDING",(0,0),(-1,-1),1.6 if compact else 3),
-              ("BOTTOMPADDING",(0,0),(-1,-1),1.6 if compact else 3),
+              ("TOPPADDING",(0,0),(-1,-1),1.0 if compact else 3),
+              ("BOTTOMPADDING",(0,0),(-1,-1),1.0 if compact else 3),
               ("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),
               ("LINEBELOW",(0,0),(-1,-1),.35,line),
               ("ROWBACKGROUNDS",(0,1),(-1,-1),[WHITE,colors.HexColor("#F7F9FA")]),
@@ -165,7 +165,7 @@ def render_report(points, groups, labels, today, history=None):
               ("TOPPADDING",(0,0),(-1,0),6),("BOTTOMPADDING",(0,0),(-1,0),6)]
         for n in group_rows:
             cmds += [("BACKGROUND",(0,n),(-1,n),mint),("LINEABOVE",(0,n),(-1,n),.5,line),
-                     ("TOPPADDING",(0,n),(-1,n),4),("BOTTOMPADDING",(0,n),(-1,n),4),
+                     ("TOPPADDING",(0,n),(-1,n),3 if compact else 4),("BOTTOMPADDING",(0,n),(-1,n),3 if compact else 4),
                      ("NOSPLIT",(0,n),(-1,n+1))]
         for n in subtotal:
             cmds += [("BACKGROUND",(0,n),(-1,n),colors.HexColor("#EAF0F4")),("LINEABOVE",(0,n),(-1,n),.6,line)]
@@ -197,7 +197,7 @@ def render_report(points, groups, labels, today, history=None):
             chart_w=w*.58-6; ax=chart_w+12; aw=w-ax
             rounded(0,0,chart_w,138,PALE); rounded(ax,0,aw,138,PALE)
             txt(13,120,"Freie Bankguthaben im Zeitverlauf",12,ink,True)
-            txt(13,107,"CHF in Tausend · zuletzt erfasste Stände",8,grey)
+            txt(13,107,"Achse Tsd. CHF · Punktwerte in CHF",8,grey)
             vals=[value("cash",x) for x in visible]; present=[v/100000 for v in vals if v is not None]
             left=56; right=chart_w-26; bottom=24; top=86
             if present:
@@ -218,7 +218,11 @@ def render_report(points, groups, labels, today, history=None):
                 for xy,v in zip(coords,vals):
                     if xy:
                         xx,yy=xy; c.setFillColor(TEAL);c.circle(xx,yy,3,fill=1,stroke=0)
-                        txt(xx-10 if xx>left else xx+3,yy+7,f"{v/100000:,.1f}".replace(",","’"),8,TEAL,True)
+                        label=f"{v/100:,.0f}".replace(",","’")
+                        tw=c.stringWidth(label,"Helvetica-Bold",8)
+                        tx=min(chart_w-5-tw,max(5,xx-tw/2))
+                        c.setFillColor(PALE);c.rect(tx-1,yy+5,tw+2,10,fill=1,stroke=0)
+                        txt(tx,yy+7,label,8,TEAL,True)
             else: txt(15,60,"Keine erfassten Bankguthaben.",10,grey)
             txt(ax+13,120,"Vermögensaufteilung",12,ink,True)
             txt(ax+13,107,"Positive erfasste Vermögenswerte · ohne Schulden",8,grey)
@@ -283,7 +287,7 @@ def render_report(points, groups, labels, today, history=None):
                 {"left":c.drawString,"right":c.drawRightString,"center":c.drawCentredString}[align](x,y,str(s))
             c.setFillColor(PALE);c.roundRect(0,0,w,310,8,fill=1,stroke=0)
             txt(14,291,"Gesamtvermögen, Bankguthaben und freie Anlagen",13,ink,True)
-            txt(14,276,"Gemeinsame CHF-Achse (in Tausend) · erfasste Werte und Nettozahlungen",8,grey)
+            txt(14,276,"Achse Tsd. CHF · Punktwerte in CHF (gerundet) · identische Punkte gemeinsam",8,grey)
             dates=sorted(set(x["cutoff"] for x in visible)|set(x["cutoff"] for x in history))
             vp={x["cutoff"]:x for x in visible}
             hp={x["cutoff"]:x for x in history}
@@ -307,6 +311,7 @@ def render_report(points, groups, labels, today, history=None):
                     txt(left-5,y-3,f"{lo+(hi-lo)*j/4:,.0f}".replace(",","’"),8,grey,align="right")
                 xs=[left+(right-left)*i/max(len(dates)-1,1) for i in range(len(dates))]
                 for xx,d in zip(xs,dates):txt(xx,bottom-15,d.strftime("%m/%y"),7.5,grey,align="center")
+                point_labels=[{} for _ in dates]
                 for name,col,vs,scopes,dashed in series:
                     coords=[None if v is None else (xx,bottom+(v/100000-lo)/(hi-lo)*(top-bottom)) for xx,v in zip(xs,vs)]
                     c.setStrokeColor(col);c.setLineWidth(1.9)
@@ -314,8 +319,33 @@ def render_report(points, groups, labels, today, history=None):
                     for i,(a,b) in enumerate(zip(coords,coords[1:])):
                         if a and b and (scopes is None or scopes[i]==scopes[i+1]):c.line(*a,*b)
                     c.setDash()
-                    for xy in coords:
-                        if xy:c.setFillColor(col);c.circle(*xy,2.8,fill=1,stroke=0)
+                    for i,(xy,v) in enumerate(zip(coords,vs)):
+                        if xy:
+                            c.setFillColor(col);c.circle(*xy,2.8,fill=1,stroke=0)
+                            if v in point_labels[i]:
+                                point_labels[i][v]=(xy,ink)
+                            else:point_labels[i][v]=(xy,col)
+                # Keep labels legible when series are close; use short leaders
+                # and a shared label for coincident values.
+                for bucket in point_labels:
+                    ordered=sorted(bucket.items(),key=lambda item:item[1][0][1])
+                    locations=[]
+                    for v,((xx,yy),col) in ordered:
+                        ly=max(bottom+5,yy+5,locations[-1][0]+10 if locations else bottom+5)
+                        locations.append([ly,v,xx,yy,col])
+                    ceiling=top+4
+                    if locations and locations[-1][0]>ceiling:
+                        for i in range(len(locations)-1,-1,-1):
+                            locations[i][0]=min(locations[i][0],ceiling)
+                            ceiling=locations[i][0]-10
+                    for ly,v,xx,yy,col in locations:
+                        label=f"{v/100:,.0f}".replace(",","’")
+                        tw=c.stringWidth(label,"Helvetica-Bold",7)
+                        tx=max(4,min(chart_w-4-tw,xx-tw/2))
+                        if abs(ly-yy)>10:
+                            c.setStrokeColor(col);c.setLineWidth(.55);c.line(xx,yy,tx+tw/2,ly-1)
+                        c.setFillColor(PALE);c.rect(tx-1,ly-1,tw+2,9,fill=1,stroke=0)
+                        txt(tx,ly,label,7,col,True)
             else:txt(18,170,"Keine Werte erfasst.",10,grey)
             for i,(name,col,vs,_,_) in enumerate(series):
                 ly=54-i*10
