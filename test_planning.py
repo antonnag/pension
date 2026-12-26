@@ -13,6 +13,11 @@ class Planning(unittest.TestCase):
         self.assertIsNone(project(self.p,t)['gap'])
         self.assertEqual(project(self.p,t,True)['gap'],'04.2030')
         self.assertEqual(project(self.p,t,True)['end'],-210000)
+        mixed=project(self.p,t,0.5)
+        self.assertEqual(mixed['label'],'50/50')
+        self.assertEqual(mixed['flow'],-5000)
+        self.assertEqual(mixed['end'],-105000)
+        self.assertEqual(mixed['gap'],'04.2030')
     def test_snapshot(self):
         for a,v in [('UBS Privat A',100),('Immobilie',300),('Hypothek A',50),('Raiffeisen Kind 1',900),('Säule 3a A',20)]:
             self.db.execute("insert into positions values(?,'2020-01-01',?,'Manuell')",(a,v))
@@ -31,6 +36,7 @@ class Planning(unittest.TestCase):
         data=dict(self.p,csrf='test',action='plan',start='2030-01')
         r=c.post('/planung',data=data,follow_redirects=True)
         self.assertIn(b'Jahreswerte',r.data)
+        self.assertIn(b'50/50 CHF',r.data)
         self.assertIn(b'min="-50" max="30"',r.data)
         self.assertIn(b'2\xe2\x80\x99500.00',r.data)
     def test_balance(self):

@@ -613,7 +613,7 @@ def register(app, path, types, coverage):
                         ),
                     )
                     if base:
-                        scenarios = [project(p, opening, b) for b in (False, True)]
+                        scenarios = [project(p, opening, b) for b in (False, True, 0.5)]
                 payload = dict(
                     version=1,
                     as_of=today,

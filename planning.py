@@ -57,7 +57,7 @@ GROUPS=[
  ('Zeitraum und Annahmen',[('years','Planjahre',35),('delay','Monate bis PK-Beginn B',0),('rate','Nettorendite Anlagen % p.a.',0),('infl','Teuerung % p.a.',0),('reserve','Mindestreserve CHF',0)]),
  ('Einnahmen pro Monat in CHF',[('income','Laufende Renten und übrige Einnahmen',None),('wage','Zusätzlich bis PK-Beginn B',0),('after','Zusätzlich ab PK-Beginn B ohne PK',0)]),
  ('Kosten in CHF',[('living','Lebensunterhalt / Monat',None),('fixed','Fixkosten inkl. Zinsen / Monat',None),('tax','Steuern / Monat',None),('holiday','Ferien / Jahr',0),('extra','Weitere Kosten / Jahr',0)]),
- ('Pensionskasse B · zwei Alternativen',[('annuity','Monatsrente CHF',None),('capital','Kapital nach Bezugssteuer CHF',None)])]
+ ('Pensionskasse B · drei Alternativen',[('annuity','Monatsrente CHF',None),('capital','Kapital nach Bezugssteuer CHF',None)])]
 
 def parse_plan(r):
     p={}
@@ -76,6 +76,8 @@ def month(start,i):
     return f'{m+1:02d}.{y}'
 
 def project(p,t,capital=False):
+    share=float(capital)
+    if share not in (0,0.5,1):raise ValueError('Unbekannter Kapitalanteil')
     start=date.fromisoformat(p['start'])
     cash,invest=t['cash'],t['invest']
     rate=(1+p['rate']/10000)**(1/12)-1
@@ -84,8 +86,8 @@ def project(p,t,capital=False):
     gap=reserve=None
     for i in range(p['years']*12):
         retired=i>=p['delay']
-        if capital and i==p['delay']:cash+=p['capital']
-        income=p['income']+(p['after']+(0 if capital else p['annuity']) if retired else p['wage'])
+        if share and i==p['delay']:cash+=round(p['capital']*share)
+        income=p['income']+(p['after']+round(p['annuity']*(1-share)) if retired else p['wage'])
         flow=income-round(costs*(1+p['infl']/10000)**(i/12))
         if i==p['delay']: first=flow
         cash+=flow
@@ -97,7 +99,7 @@ def project(p,t,capital=False):
         if cash+invest<p['reserve'] and reserve is None:reserve=month(start,i)
         if cash<0 and gap is None:gap=month(start,i)
         if (i+1)%12==0:points.append(cash+invest)
-    return dict(points=points,gap=gap,reserve=reserve,flow=first,end=points[-1],label='Kapital' if capital else 'Rente')
+    return dict(points=points,gap=gap,reserve=reserve,flow=first,end=points[-1],label={0:'Rente',1:'Kapital',0.5:'50/50'}[share])
 
 def register(app,path):
     with sqlite3.connect(path) as db:db.executescript(SCHEMA)
@@ -135,11 +137,13 @@ def register(app,path):
             start=date.fromisoformat(p['start']) if p else today.replace(day=1)
             cutoff=min(today,start-timedelta(days=1))
             base,opening=snapshot(db,cutoff.isoformat())
-            results=[project(p,opening,c) for c in (False,True)] if p and base else []
+            results=[project(p,opening,c) for c in (False,True,0.5)] if p and base else []
             vals=[v for s in results for v in s['points']]+[0]
             lo,hi=min(vals),max(vals)
             def y(v):return round(192-174*(v-lo)/max(1,hi-lo),2)
             for s in results:
+                s['color']={'Rente':'var(--green)','Kapital':'var(--orange)','50/50':'#5979BA'}[s['label']]
+                s['dash']={'Rente':'none','Kapital':'10 6','50/50':'3 5'}[s['label']]
                 s['line']=' '.join(f'{12+696*i/p["years"]:.2f},{y(v)}' for i,v in enumerate(s['points']))
             nextmonth=(today.replace(day=28)+timedelta(days=4)).strftime('%Y-%m')
             return render_template('planning.html',choices=choices,excluded=sep,reserves=reserves,labels=labels,groups=GROUPS,
