@@ -12,7 +12,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Flowable, PageBreak
 
 from planning import snapshot, DEBT, LOCKED
-from accounts import registry, excluded, reserve_accounts
+from accounts import registry, excluded, reserve_accounts, locked_accounts
 
 NAVY = colors.HexColor("#142C43")
 TEAL = colors.HexColor("#147B77")
@@ -24,18 +24,18 @@ def month_end(today, delta):
     y, m = divmod(today.year * 12 + today.month - 1 + delta, 12)
     return min(today, date(y, m + 1, monthrange(y, m + 1)[1]))
 
-def category(ac, separate, reserves=()):
+def category(ac, separate, reserves=(), locked=()):
     if ac in separate: return "excluded"
     if ac in reserves: return "reserve"
     if ac in DEBT: return "debt"
     if ac == "Immobilie": return "property"
-    if ac in LOCKED: return "locked"
+    if ac in LOCKED or ac in locked: return "locked"
     if ac in ("VIAC A", "VIAC B", "Weitere Anlagen"): return "invest"
     return "cash"
 
 def report_data(db, today):
     reg, separate = registry(db), excluded(db)
-    reserves=reserve_accounts(db)
+    reserves=reserve_accounts(db); locked=locked_accounts(db)
     months = [month_end(today, i) for i in range(-5, 1)]
     points = []
     for cutoff in months:
@@ -43,14 +43,14 @@ def report_data(db, today):
         # Credit cards are liabilities only if explicitly entered as debt; no bank balance.
         pos = {a:v for a,v in pos.items() if reg.get(a, {}).get("bank") != "Swisscard"}
         scope = {a for a in pos if a not in separate}
-        totals = {k:sum(v[1] for a,v in pos.items() if category(a,separate,reserves)==k)
+        totals = {k:sum(v[1] for a,v in pos.items() if category(a,separate,reserves,locked)==k)
                   for k in ("cash","invest","locked","property","debt","excluded","reserve")}
         totals["free"] = totals["cash"] + totals["invest"]
         totals["net"] = totals["free"] + totals["reserve"] + totals["locked"] + totals["property"] - totals["debt"]
-        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope,reserves=reserves))
+        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope,reserves=reserves,locked=locked))
     keys = set().union(*(p["pos"] for p in points[1:]))
     keys.update(a for a,r in reg.items() if r["bank"]!="Swisscard")
-    groups = [(k,label,sorted((a for a in keys if category(a,separate,reserves)==k),
+    groups = [(k,label,sorted((a for a in keys if category(a,separate,reserves,locked)==k),
                 key=lambda a:(reg.get(a,{}).get("label",a).casefold(),a)))
               for k,label in [("cash","Bankkonten und Bargeld"),("invest","Freie Anlagen"),
                   ("reserve","Hypothekenreserve · zweckgebunden"),("locked","Gebundene Vorsorge"),("property","Immobilien"),
@@ -128,7 +128,7 @@ def render_report(points, groups, labels, today, history=None):
     def e(txt): return escape(str(txt))
     def fmt(d): return d.strftime("%d.%m.%Y")
     def known(k,x):
-        cats={category(a,set(),x.get("reserves",())) for a in x["scope"]}
+        cats={category(a,set(),x.get("reserves",()),x.get("locked",())) for a in x["scope"]}
         return bool(cats) if k=="net" else bool(cats & {"cash","invest"}) if k=="free" else k in cats
     def value(k,x=latest):
         return x["totals"][k] if known(k,x) else None
@@ -291,7 +291,7 @@ def render_report(points, groups, labels, today, history=None):
             dates=sorted(set(x["cutoff"] for x in visible)|set(x["cutoff"] for x in history))
             vp={x["cutoff"]:x for x in visible}
             hp={x["cutoff"]:x for x in history}
-            cash_scopes=[{a for a in vp[d]["scope"] if category(a,set(),vp[d].get("reserves",()))=="cash"} if d in vp else None for d in dates]
+            cash_scopes=[{a for a in vp[d]["scope"] if category(a,set(),vp[d].get("reserves",()),vp[d].get("locked",()))=="cash"} if d in vp else None for d in dates]
             blue=colors.HexColor("#597F9D")
             orange=colors.HexColor("#BA7E31")
             series=[
