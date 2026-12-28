@@ -42,6 +42,10 @@ def reserve_accounts(db):
     if not db.execute("select 1 from sqlite_master where name='account_registry'").fetchone(): return set()
     return {a for a,r in registry(db).items() if r["included"] and r["role"]=="mortgage_reserve" and r["bank"]!="Swisscard"}
 
+def locked_accounts(db):
+    if not db.execute("select 1 from sqlite_master where name='account_registry'").fetchone(): return set()
+    return {a for a,r in registry(db).items() if r['included'] and r['role']=='pension_locked' and r['bank']!='Swisscard'}
+
 def resolve(db,bank,identity,rows,choice='',label=''):
     accounts=registry(db)
     same={a:r for a,r in accounts.items() if r['bank']==bank}

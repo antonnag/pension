@@ -7,7 +7,7 @@ from statistics import median
 from flask import request, session, redirect, abort, render_template, flash, Response
 from imports import cents, day
 from planning import snapshot, project, EXCLUDED, retirement_entries
-from accounts import registry, excluded, reserve_accounts
+from accounts import registry, excluded, reserve_accounts, locked_accounts
 from investment_plans import read_plans, save_plans, monthly_transfers, projected_month, detect_weekly_viac
 
 SCHEMA = """
@@ -36,7 +36,8 @@ EXPENSES = ["Lebensunterhalt", "Fixkosten", "Steuern", "Ferien", "Sonstige Ausga
 INCOMES = ["Einkommen", "Sonstige Gutschrift"]
 KINDS = EXPENSES + INCOMES
 RESTRICTED_KIND = "Zweckgebundene Einzahlung"
-PLAN_KINDS = KINDS + [RESTRICTED_KIND]
+LOCKED_KIND = "Gebundene Vorsorgeeinzahlung"
+PLAN_KINDS = KINDS + [RESTRICTED_KIND, LOCKED_KIND]
 
 
 def ym(s):
@@ -93,7 +94,7 @@ def auto_kind(bank,text,v):
 
 def rows(db):
     result=[]; groups=defaultdict(list)
-    reg=registry(db); sep=excluded(db); reserves=reserve_accounts(db)
+    reg=registry(db); sep=excluded(db); reserves=reserve_accounts(db); locked=locked_accounts(db)
     cursor=db.cursor(); cursor.row_factory=sqlite3.Row
     for item in cursor.execute("""select t.rowid as id,t.*,f.reason,f.uid as auto_uid
                 from tx t left join tx_flags f on f.ac=t.ac and f.uid=t.uid order by t.d desc,t.rowid desc"""):
@@ -110,6 +111,8 @@ def rows(db):
             elif x["v"]>0 and (x["kind"]=="Übertrag" or re.search(r"GUTSCHRIFT|DAUERAUFTRAG|ÜBERTRAG|UEBERTRAG",t)) and not re.search(r"ZINS|VERZINS|RÜCKERSTATT|RUECKERSTATT",t):
                 x.update(kind="Übertrag",reason="")
                 x["reserve_funding"]=True
+        # A movement within locked pillar-3a savings is not spendable household cashflow.
+        if x["ac"] in locked: x.update(kind="Anlage",reason="")
         if x["v"] and (x["kind"]=="Offen" or x["auto_uid"] is not None or x.get("reserve_funding")) and not x["ac"].startswith("Swisscard") and x["kind"] not in ("Kartenabrechnung","Anlage"):
             groups[x["v"]].append(x)
         result.append(x)
@@ -247,6 +250,7 @@ def calc(data, entries, positions, loans, m, overrides=None):
     plan.update((overrides or {}).get(m, {}))
     plan['Einkommen']+=schedule(linked,m)['Einkommen']
     restricted_inflow=sum(e['amount'] for e in active_entries(base,m) if e['kind']==RESTRICTED_KIND)
+    locked_contribution=sum(e['amount'] for e in active_entries(base,m) if e['kind']==LOCKED_KIND)
     restricted_actual=sum(x['v'] for x in data if x.get('earmarked') and x['d'][:7]==m)
     parts = loans_at(positions, loans, m)
     interest = sum(x["interest"] for x in parts)
@@ -271,6 +275,7 @@ def calc(data, entries, positions, loans, m, overrides=None):
         month=m,
         plan=plan,
         restricted_inflow=restricted_inflow,
+        locked_contribution=locked_contribution,
         restricted_actual=restricted_actual,
         actual=actual,
         pending=pending,
@@ -334,7 +339,7 @@ def freeze_months(db,before):
         if active or overrides.get(m) or loans:
             positions,_=snapshot(db,date.today().isoformat())
             f=calc([],entries,positions,loans,m,overrides)
-            db.execute("insert or ignore into month_baseline values(?,?)",(m,json.dumps(dict(plan=f["plan"],costs=f["costs"],plan_income=f["plan_income"],flow=f["flow"],interest=f["interest"],repay=f["repay"],restricted_inflow=f['restricted_inflow'],planned_positions=active_entries(entries,m)))))
+            db.execute("insert or ignore into month_baseline values(?,?)",(m,json.dumps(dict(plan=f["plan"],costs=f["costs"],plan_income=f["plan_income"],flow=f["flow"],interest=f["interest"],repay=f["repay"],restricted_inflow=f['restricted_inflow'],locked_contribution=f['locked_contribution'],planned_positions=active_entries(entries,m)))))
 
 def change(db, r, data, types):
     action = r["action"]
@@ -374,8 +379,8 @@ def change(db, r, data, types):
         a=r["ac"]; label=r["label"].strip()
         if a not in registry(db) or not label or len(label)>100: raise ValueError()
         role=r.get("role",registry(db)[a]["role"])
-        if role not in ("ordinary","mortgage_reserve","earmarked") or (role!="ordinary" and registry(db)[a]["bank"]=="Swisscard"): raise ValueError()
-        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(role!="earmarked" and (bool(r.get("included")) or role=="mortgage_reserve")),a))
+        if role not in ("ordinary","mortgage_reserve","earmarked","pension_locked") or (role!="ordinary" and registry(db)[a]["bank"]=="Swisscard"): raise ValueError()
+        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(role!="earmarked" and (bool(r.get("included")) or role in ("mortgage_reserve","pension_locked"))),a))
         if role=="ordinary": db.execute("delete from account_role where ac=?",(a,))
         else: db.execute("insert or replace into account_role values(?,?)",(a,role))
     elif action == "dismiss":
@@ -604,14 +609,16 @@ def register(app, path, types, coverage):
             dismissed=[p for p in suggestions if reviewed.get(p["key"])=="dismissed"]
             cash=total["cash"]
             invested=total["invest"]
+            projected_locked=total["locked"]
             future=[]
             # Always anchor projection to the first month after actuals (not the selected history month).
             for i in range(max(horizon,min(720,max(0,index(m)-index(start_forecast))+1)) if area in ("forecast","steering","export","budget") else 0):
                 f=period(shift(start_forecast,i))
-                projection=projected_month(cash,invested,f["flow"],investment_schedule.get(f["month"],{"A":0,"B":0}))
+                projection=projected_month(cash,invested,f["flow"]-f["locked_contribution"],investment_schedule.get(f["month"],{"A":0,"B":0}))
                 cash,invested=projection["cash"],projection["invest"]
                 restricted_balance+=f['restricted_inflow']
-                future.append(dict(f,**projection,restricted_balance=restricted_balance))
+                projected_locked+=f['locked_contribution']
+                future.append(dict(f,**projection,restricted_balance=restricted_balance,locked_balance=projected_locked))
             history=[]
             for i in range(12):
                 h=shift(today[:7],i-11)
@@ -619,12 +626,12 @@ def register(app, path, types, coverage):
                 cutoff=min(today,(date.fromisoformat(shift(h,1)+"-01")-timedelta(days=1)).isoformat())
                 pos,t=snapshot(db,cutoff)
                 f["cash"]=t["cash"]
-                f["has_cash"]=any(a in pos and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in pos
+                f["has_cash"]=any(a in pos and r["included"] and r["role"]=="ordinary" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in pos
                 f["wealth"]=t["free"] if f["has_cash"] or any(a in pos for a in ("VIAC A","VIAC B","Weitere Anlagen")) else None
                 history.append(f)
             account_cutoff=min(today,(date.fromisoformat(shift(m,1)+"-01")-timedelta(days=1)).isoformat())
             selected_positions,_=snapshot(db,account_cutoff)
-            has_cash=any(a in positions and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
+            has_cash=any(a in positions and r["included"] and r["role"]=="ordinary" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in positions
             month_forecast=next((x for x in future if x["month"]==m),None)
             # The steering timeline has a fixed rolling window like AJ Finance.
             # Missing Actuals are deliberately null, not zero.
@@ -645,7 +652,7 @@ def register(app, path, types, coverage):
             low=min(horizon_future,key=lambda f:f["cash"],default=None)
             first_negative=next((f["month"] for f in horizon_future if f["cash"]<0),None)
             _,selected_total=snapshot(db,account_cutoff)
-            selected_has_cash=any(a in selected_positions and r["included"] and r["role"]!="mortgage_reserve" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in selected_positions
+            selected_has_cash=any(a in selected_positions and r["included"] and r["role"]=="ordinary" and r["bank"]!="Swisscard" for a,r in reg.items()) or "Bargeld" in selected_positions
             # A selectable month has a direct URL, so chart and table drilldowns can share it.
             month_options=sorted(set([m]+list(actual_months)+[f["month"] for f in history]+[f["month"] for f in future[:horizon]]))
             if area == "export":
@@ -677,6 +684,7 @@ def register(app, path, types, coverage):
                     entries=saved_entries,
                     linked_retirement_entries=linked_entries,
                     earmarked_accounts=sorted(earmarked_accounts),
+                    locked_accounts=sorted(locked_accounts(db)),
                     stale_accounts=stale_accounts,
                     investment_plans=investment_plans,
                     monthly_overrides=overrides,
