@@ -8,6 +8,7 @@ from flask import request, session, redirect, abort, render_template, flash, Res
 from imports import cents, day
 from planning import snapshot, project, EXCLUDED
 from accounts import registry, excluded, reserve_accounts
+from investment_plans import read_plans, save_plans, monthly_transfers, projected_month, detect_weekly_viac
 
 SCHEMA = """
 create table if not exists rules(merchant text,sign integer,kind text,primary key(merchant,sign));
@@ -334,6 +335,8 @@ def change(db, r, data, types):
                 )
                 db.executemany("delete from tx_flags where ac=? and uid=?",
                     [(y["ac"],y["uid"]) for y in data if y["key"]==x["key"] and (y["v"]>0)==sign])
+    elif action == "investment_plan":
+        save_plans(db,r)
     elif action == "account":
         a=r["ac"]; label=r["label"].strip()
         if a not in registry(db) or not label or len(label)>100: raise ValueError()
@@ -459,7 +462,7 @@ def register(app, path, types, coverage):
                 "remove",
                 "forget",
                 "stoploan",
-                "category","account","dismiss","restore","reset_imports",
+                "category","account","dismiss","restore","reset_imports","investment_plan",
             ):
                 action = ""
             try:
@@ -528,6 +531,9 @@ def register(app, path, types, coverage):
             entries = table("select * from entries order by first,label")
             loans = table("select * from mortgages order by ac")
             positions, total = snapshot(db, today)
+            investment_plans=read_plans(db)
+            investment_schedule=monthly_transfers(investment_plans)
+            investment_suggestion=detect_weekly_viac(data,date.fromisoformat(today)) if area in ("forecast","review","viac") else None
             overrides = defaultdict(dict)
             for x in db.execute("select * from overrides"):
                 overrides[x["m"]][x["kind"]] = x["amount"]
@@ -556,12 +562,14 @@ def register(app, path, types, coverage):
             patterns=[p for p in suggestions if p["key"] not in reviewed]
             dismissed=[p for p in suggestions if reviewed.get(p["key"])=="dismissed"]
             cash=total["cash"]
+            invested=total["invest"]
             future=[]
             # Always anchor projection to the first month after actuals (not the selected history month).
             for i in range(max(horizon,min(720,max(0,index(m)-index(start_forecast))+1)) if area in ("forecast","steering","export","budget") else 0):
                 f=period(shift(start_forecast,i))
-                cash+=f["flow"]
-                future.append(dict(f,cash=cash,opening=cash-f["flow"]))
+                projection=projected_month(cash,invested,f["flow"],investment_schedule.get(f["month"],{"A":0,"B":0}))
+                cash,invested=projection["cash"],projection["invest"]
+                future.append(dict(f,**projection))
             history=[]
             for i in range(12):
                 h=shift(today[:7],i-11)
@@ -587,7 +595,7 @@ def register(app, path, types, coverage):
                 f=by_month.get(month)
                 actual=h if h and h["n"] else None
                 steering.append(dict(month=month,actual=actual,plan=f or h or period(month),
-                    forecast=f,wealth=(f["cash"]+total["invest"] if has_cash else None) if f else h["wealth"] if h else None))
+                    forecast=f,wealth=(f["wealth"] if has_cash else None) if f else h["wealth"] if h else None))
             cur_actual=actual_breakdown(monthly.get(m,[]))
             cur_plan=plan_breakdown(cur,overrides.get(m,{}))
             nextp=future[0] if future else None
@@ -613,7 +621,7 @@ def register(app, path, types, coverage):
                         ),
                     )
                     if base:
-                        scenarios = [project(p, opening, b) for b in (False, True, 0.5)]
+                        scenarios = [project(p, opening, b, investment_schedule) for b in (False, True, 0.5)]
                 payload = dict(
                     version=1,
                     as_of=today,
@@ -625,6 +633,7 @@ def register(app, path, types, coverage):
                     viac=table("select * from vi order by d"),
                     mortgages=loans,
                     entries=entries,
+                    investment_plans=investment_plans,
                     monthly_overrides=overrides,
                     coverage=[
                         dict(account=a, format=b, last=c, through=d, next=e, gap=g)
@@ -696,6 +705,7 @@ def register(app, path, types, coverage):
                 stale_before=(date.today() - timedelta(days=62)).isoformat(),
                 future=future,
                 entries=entries,
+                investment_plans=investment_plans,investment_suggestion=investment_suggestion,
                 patterns=patterns,
                 today=today,
                 shift=shift,

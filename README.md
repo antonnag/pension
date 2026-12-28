@@ -87,3 +87,10 @@ Das Design orientiert sich an AJ Finance. Pension bleibt eine eigene Flask-Anwen
 ## Reports und Archiv
 
 Unter **Reports** einen Vermögensbericht als PDF erzeugen. Jeder Bericht wird mit eigenem Erstellungsdatum, Saldo-Datenstand und App-Version als unveränderlicher BLOB in der bestehenden SQLite-Datenbank gespeichert. Frühere Versionen bleiben auch nach Importen und Docker-Updates abrufbar. Das bestehende /data-Volume muss erhalten bleiben. Der bisherige direkte PDF-Download legt ebenfalls eine Archivkopie an. Bereits ausserhalb der App erstellte PDFs werden nicht automatisch übernommen.
+
+
+## Wöchentliche VIAC-Anlageplanung (v0.8.0)
+
+Im Forecast unter **VIAC-Anlageplanung** sowie auf der VIAC-Seite lässt sich für beide Partner je eine wöchentliche Folge aus Betrag, erstem Termin und Anzahl Wochen erfassen. Die Termine werden kalendertreu gruppiert (auch Monate mit fünf Terminen). Geplante Transfers sind keine Haushaltsausgaben: Der kurzfristige Forecast reduziert die Bankliquidität und erhöht die freien Anlagen um den identischen Betrag. Der Haushalts-Cashflow bleibt unverändert. Ein negativer Forecast-Banksaldo zeigt fehlende Liquidität; die App veranlasst keine Bankbewegung. Die langfristige Pensionsplanung übernimmt dieselben Termine monatsweise, begrenzt auf die verfügbare Liquidität, mit Rendite auf neue Einzahlungen ab dem Folgemonat.
+
+Die separate Wiederholungserkennung betrachtet ausdrücklich als Anlage kategorisierte VIAC-Invest-Belastungen, aggregiert die letzten acht abgeschlossenen Kalenderwochen und zeigt bei mindestens vier plausibel wiederkehrenden Wochen einen Gesamtbetrag als Vorschlag. Kein automatischer Rückschluss auf den Partner oder eine neue Planposition. Historische Buchungen, Depotstände und PDF-Archive bleiben unverändert. Der JSON-Export enthält die Pläne und den getrennten Liquiditäts- und Anlagenverlauf. Die additive Tabelle `investment_plans` wird beim Start angelegt.

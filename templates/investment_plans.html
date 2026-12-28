@@ -1,0 +1,20 @@
+<section class=panel id=investment-plan>
+<div class=panel-head><div><h2>VIAC · wöchentliche Anlageplanung</h2><small>Geplante Überträge vom Bankkonto ins jeweilige freie Depot.</small></div></div>
+{% if investment_suggestion %}<p class=notice>Importierte VIAC-Invest-Zahlungen: In {{investment_suggestion.weeks}} der letzten 8 abgeschlossenen Wochen wurden {{investment_suggestion.payments}} Zahlungen gefunden. Typischer Wochenbetrag zusammen: CHF {{investment_suggestion.amount|chf}}. Die Zuordnung zu Partner A und B bitte selbst bestätigen.</p>{% endif %}
+<form method=post action="/forecast#investment-plan">
+{{fields('investment_plan')}}
+{% for partner in ['A','B'] %}{% set p=investment_plans.get(partner,{}) %}
+<div>
+<h3>Partner {{partner}}</h3>
+<label>CHF pro Woche<input name="amount_{{partner}}" type=number min=0 max=100000000 step=.01 required value="{{p.amount/100 if p else 0}}"></label>
+<label>Erster Termin<input name="first_{{partner}}" type=date required value="{{p.first if p else today}}"></label>
+<label>Anzahl Wochen<input name="weeks_{{partner}}" type=number min=1 max=520 required value="{{p.weeks if p else 50}}"></label>
+{% if p %}<p><strong>CHF {{p.total|chf}}</strong> · {{p.first}} bis {{p.last}} · {{p.weeks}} Termine</p>{% endif %}
+</div>
+{% endfor %}
+<div><button type=submit>VIAC-Plan speichern</button>
+<p><small>CHF 0 deaktiviert den jeweiligen Plan. Dies ändert ausschliesslich die Prognose und löst keine Banküberweisung aus.</small></p></div>
+</form>
+{% if investment_plans %}<p><strong>Geplante Einzahlungen gesamt: CHF {{investment_plans.values()|sum(attribute='total')|chf}}</strong></p>{% endif %}
+<small>Jeder wöchentliche Termin zählt im tatsächlichen Kalendermonat. Überträge reduzieren die Bankliquidität und erhöhen den Depotwert um denselben Betrag. Historische Buchungen und Depotstände bleiben unverändert.</small>
+</section>

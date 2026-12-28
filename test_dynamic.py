@@ -10,7 +10,7 @@ class Dynamic(unittest.TestCase):
         self.db=sqlite3.connect(path)
         self.clean()
     def clean(self):
-        for t in ('tx','tx_flags','batch','import_files','mapping','account_registry','positions','entries','recurring_reviews','month_baseline','overrides','mortgages','rules','vi'):
+        for t in ('tx','tx_flags','batch','import_files','mapping','account_registry','positions','entries','recurring_reviews','month_baseline','overrides','mortgages','rules','vi','investment_plans'):
             self.db.execute('delete from '+t)
         self.db.commit()
     def tearDown(self):

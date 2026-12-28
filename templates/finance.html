@@ -51,7 +51,7 @@
 {% block content %}
 <div class=page-head><div><div class=eyebrow>AJ Pension · CHF</div><h1>{{title}}</h1></div>
 {% if area in ['budget','mortgage'] %}<form><a class=btn href="/{{area}}?month={{shift(m,-1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Vormonat">←</a><label>Monat<input type=month name=month required value="{{m}}"></label>{% if area=='forecast' %}<label>Monate<select name=months>{{options([12,36,60],horizon)}}</select></label>{% endif %}<button>Anzeigen</button><a class=btn href="/{{area}}?month={{shift(m,1)}}{% if area=='forecast' %}&months={{horizon}}{% endif %}" aria-label="Folgemonat">→</a></form>{% endif %}</div>
-{% if area in ['imports','viac'] %}{% include 'inputs.html' %}
+{% if area in ['imports','viac'] %}{% include 'inputs.html' %}{% if area=='viac' %}{% include 'investment_plans.html' %}{% endif %}
 {% elif area=='steering' %}
 <div class=row><a class=btn href="{{url_for('reports_page')}}">Reports · Vermögensbericht PDF</a></div>
 {{sv.dashboard()}}
@@ -59,6 +59,7 @@
 {% elif area=='budget' %}
 {{month_cards()}}
 {{comparison()}}
+{% if month_forecast %}<section class=panel><h2>Geplante Anlageüberträge · {{m}}</h2><p>VIAC A CHF {{month_forecast.transfers.A|chf}} · VIAC B CHF {{month_forecast.transfers.B|chf}}</p><p>Liquiditätsänderung nach Überträgen CHF {{month_forecast.liquidity_flow|chf}}</p><a href="/forecast?month={{m}}#investment-plan">VIAC-Plan bearbeiten</a></section>{% endif %}
 {{history_table()}}
 {% elif area in ['transactions','review'] %}
 <section class=panel><form><label>Suche<input name=q placeholder="Händler, Text, Karte" value="{{query.q}}"></label><label>Konto<select name=ac><option value="">Alle</option>{{options(accounts,query.ac)}}</select></label>
@@ -75,9 +76,10 @@
 {% else %}<p>Keine passenden Buchungen.</p>{% endif %}</section>
 {% elif area=='forecast' %}
 {{sv.forecast_view()}}
+{% include 'investment_plans.html' %}
 <section class=panel><h2>Forecast-Tabelle · Monat für Monat</h2>
-<div class=scroll><table><tr><th>Monat</th><th>Opening</th><th>Einnahmen</th><th>Ausgaben</th><th>Amortisation</th><th>Netto</th><th>Closing</th></tr>
-{% for f in horizon_future %}<tr class="{{'selected-month' if f.month==m}}"><td><a href="/forecast?month={{f.month}}&months={{horizon}}#month-detail">{{f.month}}</a></td><td>{{f.opening|chf if has_cash else '–'}}</td>{% for v in [f.plan_income,f.costs,f.repay,f.flow] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}<td>{{f.cash|chf if has_cash else '–'}}</td></tr>{% endfor %}</table></div></section>
+<div class=scroll><table><tr><th>Monat</th><th>Opening</th><th>Einnahmen</th><th>Ausgaben</th><th>Amortisation</th><th>Haushalts-Cashflow</th><th>VIAC A</th><th>VIAC B</th><th>Liquiditätsänderung</th><th>Closing Bank</th><th>Freie Anlagen</th><th>Finanzvermögen</th></tr>
+{% for f in horizon_future %}<tr class="{{'selected-month' if f.month==m}}"><td><a href="/forecast?month={{f.month}}&months={{horizon}}#month-detail">{{f.month}}</a></td><td>{{f.opening|chf if has_cash else '–'}}</td>{% for v in [f.plan_income,f.costs,f.repay,f.flow,f.transfers.A,f.transfers.B,f.liquidity_flow] %}<td class="{{'bad' if v<0}}">{{v|chf}}</td>{% endfor %}<td class="{{'bad' if f.cash<0}}">{{f.cash|chf if has_cash else '–'}}</td><td>{{f.invest|chf if has_cash else '–'}}</td><td>{{f.wealth|chf if has_cash else '–'}}</td></tr>{% endfor %}</table></div><small>VIAC ist ein Anlageübertrag, keine Haushaltsausgabe. Negativer Banksaldo bedeutet fehlende Liquidität. Keine angenommene kurzfristige Kursrendite.</small></section>
 {{history_table()}}
 {% elif area=='mortgage' %}
 <section class=panel><h2>Hypothekarbelastung · {{m}}</h2><div class=kpi-grid>{{kpi('Restschuld',parts|sum(attribute='balance')|chf,'Modellwert',true)}}{{kpi('Monatszins',cur.interest|chf)}}{{kpi('Amortisation',cur.repay|chf)}}{{kpi('Mehrzins bei +1 Prozentpunkt',(parts|sum(attribute='balance')/1200)|chf,'Pro Monat')}}</div>
@@ -98,6 +100,7 @@
 <section class=panel id=plan><h2>Planposition hinzufügen</h2><p>Positive Beträge eingeben. Eine einmalige Ausgabe erhält nur einen Startmonat. Für laufende Positionen „Laufend ohne Endmonat“ oder ein Enddatum wählen. Budget und Forecast verwenden dieselben Positionen.</p>{{entry()}}</section>
 <section class=panel><h2>Planpositionen · {{entries|length}}</h2>{% for e in entries %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · {{e.first}} {{'· laufend' if e.last=='9900-12' else 'bis '+e.last if e.first!=e.last else '· einmalig'}}</summary>{{entry(e,true)}}<form method=post onsubmit="return confirm('Diese Planposition entfernen?')">{{fields('remove')}}<input name=id type=hidden value="{{e.id}}"><button>Entfernen</button></form></details>{% endfor %}</section>
 {% endif %}
+{% if area=='review' and investment_suggestion %}<section class=panel><h2>Wiederkehrende VIAC-Investitionen</h2><p>Typischer Gesamtbetrag CHF {{investment_suggestion.amount|chf}} pro Woche · {{investment_suggestion.payments}} Buchungen in {{investment_suggestion.weeks}} der letzten 8 abgeschlossenen Wochen.</p><a href="/forecast#investment-plan">Anlageplanung bestätigen</a></section>{% endif %}
 {% if area in ['forecast','review'] %}
 <section class=panel id=recurring><h2>Wiederkehrende Einnahmen und Ausgaben · {{patterns|length}} Vorschläge</h2><p>Ähnliche Beträge und wiederkehrende Termine. Erst nach Bestätigung in den Monatsforecast aufnehmen. Ältere Vorschläge besonders auf Fortbestand prüfen.</p>
 {% for kind in ['Einkommen','Ausgaben'] %}<h3>{{kind}}</h3>{% for e in patterns if (e.kind=='Einkommen')==(kind=='Einkommen') %}<details><summary>{{e.label}} · CHF {{e.amount|chf}} · alle {{e.step}} Monat(e) · {{e.count}} Termine · {{e.account}}</summary><p>Zuletzt {{e.last}} · nächste Planperiode {{e.next}} {{'· älteres Muster, prüfen' if e.stale else ''}}</p>{{entry(e)}}<form method=post>{{fields('dismiss')}}<input type=hidden name=key value="{{e.key}}"><button>Vorschlag verwerfen</button></form></details>{% else %}<p>Keine neuen Vorschläge.</p>{% endfor %}{% endfor %}

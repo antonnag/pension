@@ -5,6 +5,7 @@ from datetime import date,timedelta
 from flask import request,session,abort,redirect,render_template,flash
 from imports import cents,day,csv_meta,decode
 from accounts import registry,excluded,reserve_accounts
+from investment_plans import SCHEMA as INVESTMENT_SCHEMA, read_plans, monthly_transfers
 
 EXCLUDED={'Raiffeisen Kind 1','Raiffeisen Kind 2','UBS Spar CA'}
 OTHER=['Bargeld','Weitere Anlagen','Säule 3a A','Säule 3a B','Immobilie','Hypothek A','Hypothek B','Weitere Schulden']
@@ -13,7 +14,7 @@ LOCKED=set(OTHER[2:5])
 SCHEMA="""
 create table if not exists positions(ac text,d text,v integer,source text,primary key(ac,d));
 create table if not exists settings(id integer primary key, payload text);
-"""
+""" + INVESTMENT_SCHEMA
 
 def capture(db,ac,rows,data,bank):
     by_day={}
@@ -75,7 +76,7 @@ def month(start,i):
     y,m=divmod(start.year*12+start.month-1+i,12)
     return f'{m+1:02d}.{y}'
 
-def project(p,t,capital=False):
+def project(p,t,capital=False,investment_schedule=None):
     share=float(capital)
     if share not in (0,0.5,1):raise ValueError('Unbekannter Kapitalanteil')
     start=date.fromisoformat(p['start'])
@@ -92,6 +93,14 @@ def project(p,t,capital=False):
         if i==p['delay']: first=flow
         cash+=flow
         invest+=round(invest*rate)
+        # Apply planned transfers after the household cashflow, without borrowing
+        # or reinvesting money drawn to cover a spending deficit.
+        key=month(start,i)
+        mm=key[3:]+'-'+key[:2]
+        requested=sum((investment_schedule or {}).get(mm,{}).values())
+        transfer=min(max(0,cash),requested)
+        cash-=transfer
+        invest+=transfer
         if cash<0:
             draw=min(invest,-cash)
             cash+=draw
@@ -137,7 +146,9 @@ def register(app,path):
             start=date.fromisoformat(p['start']) if p else today.replace(day=1)
             cutoff=min(today,start-timedelta(days=1))
             base,opening=snapshot(db,cutoff.isoformat())
-            results=[project(p,opening,c) for c in (False,True,0.5)] if p and base else []
+            investment_plans=read_plans(db)
+            investment_schedule=monthly_transfers(investment_plans)
+            results=[project(p,opening,c,investment_schedule) for c in (False,True,0.5)] if p and base else []
             vals=[v for s in results for v in s['points']]+[0]
             lo,hi=min(vals),max(vals)
             def y(v):return round(192-174*(v-lo)/max(1,hi-lo),2)
@@ -148,4 +159,4 @@ def register(app,path):
             nextmonth=(today.replace(day=28)+timedelta(days=4)).strftime('%Y-%m')
             return render_template('planning.html',choices=choices,excluded=sep,reserves=reserves,labels=labels,groups=GROUPS,
                 stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|reserves|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
-                start=p.get('start',nextmonth)[:7],zero=y(0),month=month,origin=start)
+                start=p.get('start',nextmonth)[:7],zero=y(0),month=month,origin=start,investment_plans=investment_plans)
