@@ -11,3 +11,4 @@
 !static/
 !static/*.css
 !static/*.js
+!investment_plans.py
