@@ -6,7 +6,7 @@ from datetime import date, timedelta, datetime, timezone
 from statistics import median
 from flask import request, session, redirect, abort, render_template, flash, Response
 from imports import cents, day
-from planning import snapshot, project, EXCLUDED
+from planning import snapshot, project, EXCLUDED, retirement_entries
 from accounts import registry, excluded, reserve_accounts
 from investment_plans import read_plans, save_plans, monthly_transfers, projected_month, detect_weekly_viac
 
@@ -35,6 +35,8 @@ NAV = {
 EXPENSES = ["Lebensunterhalt", "Fixkosten", "Steuern", "Ferien", "Sonstige Ausgaben"]
 INCOMES = ["Einkommen", "Sonstige Gutschrift"]
 KINDS = EXPENSES + INCOMES
+RESTRICTED_KIND = "Zweckgebundene Einzahlung"
+PLAN_KINDS = KINDS + [RESTRICTED_KIND]
 
 
 def ym(s):
@@ -58,7 +60,7 @@ def shift(m, n):
 def merchant(t):
     v = re.sub(r"\s+", " ", t.upper()).strip()
     v = re.sub(r"^(ONLINE EINKAUF|EINKAUF|LSV|DAUERAUFTRAG|ZAHLUNG|GUTSCHRIFT) ", "", v)
-    return re.split(r"\s+\d{2}\.\d{2}\.\d{4}| · |, KURS:", v)[0].strip() or t
+    return re.split(r"\s+\d{2}\.\d{2}\.\d{4}| · |, KURS:|\s+[A-Z]{3}\s+[\d.,'’]+,\s*UMRECHNUNGSKURS", v)[0].strip() or t
 
 
 def suggest(t):
@@ -68,7 +70,7 @@ def suggest(t):
         return "Anlage"
     if re.search(r"STEUERAMT|STEUER(N|ZAHLUNG|RECHNUNG)?\b|GEMEINDE.*STEUER",t):
         return "Steuern"
-    if re.search(r"HELSANA|LEASING|VERSICHERUNG|MIETZINS|SWISSCOM|SUNRISE|KRANKENKASSE|SERAFE|AXA|MOBILIAR|ALLIANZ",t):
+    if re.search(r"HELSANA|LEASING|VERSICHERUNG|MIETZINS|SWISSCOM|SUNRISE|KRANKENKASSE|SERAFE|AXA|MOBILIAR|ALLIANZ|\bSTWEG\b|ELEKTRIZITÄTSWERK|ELEKTRIZITAETSWERK|TELEBOY|GENERALI|HELVETIA",t):
         return "Fixkosten"
     if re.search(r"MIGROS|LIDL|ALDI|DENNER|COOP|TANKSTELLE",t):
         return "Lebensunterhalt"
@@ -83,7 +85,7 @@ def auto_kind(bank,text,v):
     k=suggest(t)
     if k in ("Übertrag","Kartenabrechnung","Anlage"): return k,""
     if v>0:
-        if re.search(r"\b(AHV|IV-RENTE|ALTERSRENTE|PENSIONSKASSE|PENSIONSRENTE|LOHN|SALÄR|SALARY|RENTEN|RENTENZAHLUNG|AUSGLEICHSKASSE)\b",t) and not re.search(r"KAPITAL|AUSZAHLUNG FREIZÜGIGKEIT",t):
+        if re.search(r"\b(AHV|IV-RENTE|ALTERSRENTE|PENSIONSKASSE|PENSIONSRENTE|LOHN|SALÄR|SALÄREINGANG|SALARY|RENTEN|RENTENZAHLUNG|AUSGLEICHSKASSE)\b",t) and not re.search(r"KAPITAL|AUSZAHLUNG FREIZÜGIGKEIT",t):
             return "Einkommen",""
         return "Sonstige Gutschrift","Gutschrift prüfen (Einkommen, Rückerstattung oder Kapital)"
     if k!="Offen": return k,""
@@ -97,7 +99,8 @@ def rows(db):
                 from tx t left join tx_flags f on f.ac=t.ac and f.uid=t.uid order by t.d desc,t.rowid desc"""):
         x=dict(item)
         x.update(key=merchant(x["t"]),hint=suggest(x["t"].upper()),pair=None,
-                 label=reg.get(x["ac"],{}).get("label",x["ac"]),excluded=x["ac"] in sep)
+                 label=reg.get(x["ac"],{}).get("label",x["ac"]),excluded=x["ac"] in sep,
+                 earmarked=reg.get(x["ac"],{}).get("role")=="earmarked")
         # Dedicated reserve: actual mortgage interest remains a cost, funding is internal.
         # Keep raw imported categories intact so changing the role reverses the classification.
         if x["ac"] in reserves:
@@ -182,15 +185,34 @@ def recurring(data):
     return sorted(found,key=lambda p:(p["kind"]!="Einkommen",-p["amount"],p["label"]))
 
 
+def active_entries(entries,m):
+    return [e for e in entries if e['first']<=m<=e['last'] and (index(m)-index(e['first']))%e['step']==0]
+
 def schedule(entries, m):
     totals = dict.fromkeys(KINDS, 0)
-    for e in entries:
-        if (
-            e["first"] <= m <= e["last"]
-            and (index(m) - index(e["first"])) % e["step"] == 0
-        ):
+    for e in active_entries(entries,m):
+        if e['kind'] in totals:
             totals[e["kind"]] += e["amount"]
     return totals
+
+def entry_rows(db):
+    c=db.cursor(); c.row_factory=sqlite3.Row
+    return [dict(x) for x in c.execute('select * from entries order by first,label')]
+
+def retirement_settings(db):
+    saved=db.execute('select payload from settings where id=1').fetchone()
+    return json.loads(saved[0]) if saved else {}
+
+def linked_budget(db,p,positions):
+    """Long-term scenario base, excluding generated B pensions and earmarked money."""
+    if not p.get('sync_forecast'):return None
+    entries=entry_rows(db)
+    c=db.cursor(); c.row_factory=sqlite3.Row
+    loans=list(c.execute('select * from mortgages'))
+    overrides=defaultdict(dict)
+    for m,k,v in db.execute('select * from overrides'):overrides[m][k]=v
+    return {m:calc([],entries,positions,loans,m,overrides)
+            for m in (shift(p['start'][:7],i) for i in range(p['years']*12))}
 
 
 def loans_at(positions, loans, m):
@@ -217,8 +239,15 @@ def loans_at(positions, loans, m):
 
 
 def calc(data, entries, positions, loans, m, overrides=None):
-    plan = schedule(entries, m)
+    # A category override replaces household positions, not linked pension B.
+    entries=[dict(e) for e in entries]
+    base=[e for e in entries if e.get('source')!='retirement']
+    linked=[e for e in entries if e.get('source')=='retirement']
+    plan = schedule(base, m)
     plan.update((overrides or {}).get(m, {}))
+    plan['Einkommen']+=schedule(linked,m)['Einkommen']
+    restricted_inflow=sum(e['amount'] for e in active_entries(base,m) if e['kind']==RESTRICTED_KIND)
+    restricted_actual=sum(x['v'] for x in data if x.get('earmarked') and x['d'][:7]==m)
     parts = loans_at(positions, loans, m)
     interest = sum(x["interest"] for x in parts)
     repay = sum(x["repay"] for x in parts)
@@ -241,6 +270,8 @@ def calc(data, entries, positions, loans, m, overrides=None):
     return dict(
         month=m,
         plan=plan,
+        restricted_inflow=restricted_inflow,
+        restricted_actual=restricted_actual,
         actual=actual,
         pending=pending,
         n=n,
@@ -275,7 +306,9 @@ def plan_breakdown(f, overrides):
         positions=[e for e in f["planned_positions"] if e["kind"]==k]
         if k in overrides and not f["frozen"]:
             result.append(dict(kind=k,label="Individueller Monatswert",amount=overrides[k]))
-            subtotal=overrides[k]
+            linked=[e for e in positions if e.get('source')=='retirement']
+            result.extend(dict(kind=k,label=e['label'],amount=e['amount']) for e in linked)
+            subtotal=overrides[k]+sum(e['amount'] for e in linked)
         else:
             result.extend(dict(kind=k,label=e["label"],amount=e["amount"]) for e in positions)
             subtotal=sum(e["amount"] for e in positions)
@@ -292,7 +325,7 @@ def plan_breakdown(f, overrides):
 
 def freeze_months(db,before):
     c=db.cursor(); c.row_factory=sqlite3.Row
-    entries=list(c.execute("select * from entries"))
+    entries=entry_rows(db)+retirement_entries(retirement_settings(db))
     loans=list(c.execute("select * from mortgages"))
     overrides=defaultdict(dict)
     for m,k,v in c.execute("select * from overrides"): overrides[m][k]=v
@@ -301,7 +334,7 @@ def freeze_months(db,before):
         if active or overrides.get(m) or loans:
             positions,_=snapshot(db,date.today().isoformat())
             f=calc([],entries,positions,loans,m,overrides)
-            db.execute("insert or ignore into month_baseline values(?,?)",(m,json.dumps(dict(plan=f["plan"],costs=f["costs"],plan_income=f["plan_income"],flow=f["flow"],interest=f["interest"],repay=f["repay"],planned_positions=[dict(e) for e in entries if e["first"]<=m<=e["last"] and (index(m)-index(e["first"]))%e["step"]==0]))))
+            db.execute("insert or ignore into month_baseline values(?,?)",(m,json.dumps(dict(plan=f["plan"],costs=f["costs"],plan_income=f["plan_income"],flow=f["flow"],interest=f["interest"],repay=f["repay"],restricted_inflow=f['restricted_inflow'],planned_positions=active_entries(entries,m)))))
 
 def change(db, r, data, types):
     action = r["action"]
@@ -341,8 +374,8 @@ def change(db, r, data, types):
         a=r["ac"]; label=r["label"].strip()
         if a not in registry(db) or not label or len(label)>100: raise ValueError()
         role=r.get("role",registry(db)[a]["role"])
-        if role not in ("ordinary","mortgage_reserve") or (role=="mortgage_reserve" and registry(db)[a]["bank"]=="Swisscard"): raise ValueError()
-        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(bool(r.get("included")) or role=="mortgage_reserve"),a))
+        if role not in ("ordinary","mortgage_reserve","earmarked") or (role!="ordinary" and registry(db)[a]["bank"]=="Swisscard"): raise ValueError()
+        db.execute("update account_registry set label=?,included=? where ac=?",(label,int(role!="earmarked" and (bool(r.get("included")) or role=="mortgage_reserve")),a))
         if role=="ordinary": db.execute("delete from account_role where ac=?",(a,))
         else: db.execute("insert or replace into account_role values(?,?)",(a,role))
     elif action == "dismiss":
@@ -367,7 +400,7 @@ def change(db, r, data, types):
             or len(label) > 300
             or step not in (1, 3, 6, 12)
             or b < a
-            or k not in KINDS
+            or k not in PLAN_KINDS
             or v <= 0
         ):
             raise ValueError
@@ -528,9 +561,17 @@ def register(app, path, types, coverage):
             def table(q):
                 return [dict(x) for x in db.execute(q)]
 
-            entries = table("select * from entries order by first,label")
+            saved_entries=entry_rows(db)
+            retirement=retirement_settings(db)
+            linked_entries=retirement_entries(retirement)
+            entries=saved_entries+linked_entries
             loans = table("select * from mortgages order by ac")
             positions, total = snapshot(db, today)
+            earmarked_accounts={a for a,r in reg.items() if r['role']=='earmarked'}
+            restricted_balance=sum(positions[a][1] for a in earmarked_accounts if a in positions)
+            stale_before=(date.today()-timedelta(days=62)).isoformat()
+            stale_accounts=[dict(label=labels.get(a,a),date=v[0],amount=v[1]) for a,v in positions.items()
+                            if a not in separate and v[0]<stale_before and (a in reg or a in ('VIAC A','VIAC B','Weitere Anlagen'))]
             investment_plans=read_plans(db)
             investment_schedule=monthly_transfers(investment_plans)
             investment_suggestion=detect_weekly_viac(data,date.fromisoformat(today)) if area in ("forecast","review","viac") else None
@@ -569,7 +610,8 @@ def register(app, path, types, coverage):
                 f=period(shift(start_forecast,i))
                 projection=projected_month(cash,invested,f["flow"],investment_schedule.get(f["month"],{"A":0,"B":0}))
                 cash,invested=projection["cash"],projection["invest"]
-                future.append(dict(f,**projection))
+                restricted_balance+=f['restricted_inflow']
+                future.append(dict(f,**projection,restricted_balance=restricted_balance))
             history=[]
             for i in range(12):
                 h=shift(today[:7],i-11)
@@ -607,8 +649,7 @@ def register(app, path, types, coverage):
             # A selectable month has a direct URL, so chart and table drilldowns can share it.
             month_options=sorted(set([m]+list(actual_months)+[f["month"] for f in history]+[f["month"] for f in future[:horizon]]))
             if area == "export":
-                saved = db.execute("select payload from settings where id=1").fetchone()
-                p = json.loads(saved[0]) if saved else {}
+                p = retirement
                 scenarios = []
                 if p:
                     base, opening = snapshot(
@@ -621,7 +662,8 @@ def register(app, path, types, coverage):
                         ),
                     )
                     if base:
-                        scenarios = [project(p, opening, b, investment_schedule) for b in (False, True, 0.5)]
+                        budget=linked_budget(db,p,positions)
+                        scenarios = [project(p, opening, b, investment_schedule,budget) for b in (False, True, 0.5)]
                 payload = dict(
                     version=1,
                     as_of=today,
@@ -632,7 +674,10 @@ def register(app, path, types, coverage):
                     totals=total,
                     viac=table("select * from vi order by d"),
                     mortgages=loans,
-                    entries=entries,
+                    entries=saved_entries,
+                    linked_retirement_entries=linked_entries,
+                    earmarked_accounts=sorted(earmarked_accounts),
+                    stale_accounts=stale_accounts,
                     investment_plans=investment_plans,
                     monthly_overrides=overrides,
                     coverage=[
@@ -643,7 +688,7 @@ def register(app, path, types, coverage):
                     forecast=[dict(f,cash=f["cash"] if has_cash else None) for f in future],
                     retirement=p,
                     scenarios=scenarios,
-                    notes="Open legacy entries excluded. Auto categories may need review; possible unconfirmed transfers can affect gross totals. Missing data is not zero. Historical plans only frozen when present at first import. Separate short-term and retirement models.",
+                    notes="Open legacy entries excluded. Auto categories may need review; possible unconfirmed transfers can affect gross totals. Missing data is not zero. Historical plans only frozen when present at first import. Earmarked deposits are separate from household flow. Linked retirement uses monthly positions as the base and adds scenario-dependent B pensions; long-term inflation and returns apply only there.",
                 )
                 return Response(
                     json.dumps(payload, ensure_ascii=False, indent=2, default=str),
@@ -687,6 +732,7 @@ def register(app, path, types, coverage):
                 m=m,
                 types=types,
                 kinds=KINDS,
+                plan_kinds=PLAN_KINDS,
                 accounts=accounts,registry=reg,labels=labels,separate=separate,
                 selected_positions=selected_positions,account_cutoff=account_cutoff,
                 history=history,start_forecast=start_forecast,month_forecast=month_forecast,dismissed=dismissed,has_cash=has_cash,income_kinds=INCOMES,
@@ -697,14 +743,17 @@ def register(app, path, types, coverage):
                 actual_as_of=max((x["d"] for x in data if not x["excluded"]),default=None),
                 cur=cur,
                 custom=overrides.get(m, {}),
-                standard=schedule(entries, m),
+                standard=schedule(saved_entries, m),
                 oldest=min(
                     (v[0] for a, v in positions.items() if a not in separate),
                     default=None,
                 ),
                 stale_before=(date.today() - timedelta(days=62)).isoformat(),
                 future=future,
-                entries=entries,
+                entries=saved_entries,linked_entries=linked_entries,retirement=retirement,
+                stale_accounts=stale_accounts,earmarked_accounts=earmarked_accounts,
+                earmarked_value=sum(positions[a][1] for a in earmarked_accounts if a in positions),
+                selected_earmarked_value=sum(selected_positions[a][1] for a in earmarked_accounts if a in selected_positions),
                 investment_plans=investment_plans,investment_suggestion=investment_suggestion,
                 patterns=patterns,
                 today=today,

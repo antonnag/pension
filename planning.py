@@ -70,13 +70,24 @@ def parse_plan(r):
             p[key]=v
     if p['delay']>=p['years']*12:raise ValueError('PK-Beginn ausserhalb der Projektion')
     p['start']=day(r['start']+'-01')
+    p['sync_forecast']=bool(r.get('sync_forecast'))
     return p
 
 def month(start,i):
     y,m=divmod(start.year*12+start.month-1+i,12)
     return f'{m+1:02d}.{y}'
 
-def project(p,t,capital=False,investment_schedule=None):
+def retirement_entries(p):
+    """Generated, read-only pension income for the selected annuity case."""
+    if not p or not p.get('sync_forecast'): return []
+    first=month(date.fromisoformat(p['start']),p['delay'])
+    first=first[3:]+'-'+first[:2]
+    return [dict(id=-i,label=label,kind='Einkommen',amount=p[key],first=first,
+                 last='9900-12',step=1,source='retirement')
+            for i,(key,label) in enumerate([('after','Partner B · AHV / weitere Rente gemäss Pensionsplanung'),
+                ('annuity','Partner B · Pensionskassenrente gemäss Pensionsplanung')],1) if p[key]>0]
+
+def project(p,t,capital=False,investment_schedule=None,budget=None):
     share=float(capital)
     if share not in (0,0.5,1):raise ValueError('Unbekannter Kapitalanteil')
     start=date.fromisoformat(p['start'])
@@ -88,15 +99,23 @@ def project(p,t,capital=False,investment_schedule=None):
     for i in range(p['years']*12):
         retired=i>=p['delay']
         if share and i==p['delay']:cash+=round(p['capital']*share)
-        income=p['income']+(p['after']+round(p['annuity']*(1-share)) if retired else p['wage'])
-        flow=income-round(costs*(1+p['infl']/10000)**(i/12))
+        key=month(start,i)
+        mm=key[3:]+'-'+key[:2]
+        # When linked, use the same month-specific base budget as the Forecast.
+        # The scenario adds only B's appropriate post-retirement benefit.
+        b=(budget or {}).get(mm)
+        if b is None:
+            income=p['income']+(p['wage'] if not retired else 0)
+            monthly_costs,repay=costs,0
+        else:
+            income,monthly_costs,repay=b['plan_income'],b['costs'],b['repay']
+        if retired: income+=p['after']+round(p['annuity']*(1-share))
+        flow=income-round(monthly_costs*(1+p['infl']/10000)**(i/12))-repay
         if i==p['delay']: first=flow
         cash+=flow
         invest+=round(invest*rate)
         # Apply planned transfers after the household cashflow, without borrowing
         # or reinvesting money drawn to cover a spending deficit.
-        key=month(start,i)
-        mm=key[3:]+'-'+key[:2]
         requested=sum((investment_schedule or {}).get(mm,{}).values())
         transfer=min(max(0,cash),requested)
         cash-=transfer
@@ -148,7 +167,9 @@ def register(app,path):
             base,opening=snapshot(db,cutoff.isoformat())
             investment_plans=read_plans(db)
             investment_schedule=monthly_transfers(investment_plans)
-            results=[project(p,opening,c,investment_schedule) for c in (False,True,0.5)] if p and base else []
+            from finance import linked_budget
+            budget=linked_budget(db,p,data) if p and p.get('sync_forecast') else None
+            results=[project(p,opening,c,investment_schedule,budget) for c in (False,True,0.5)] if p and base else []
             vals=[v for s in results for v in s['points']]+[0]
             lo,hi=min(vals),max(vals)
             def y(v):return round(192-174*(v-lo)/max(1,hi-lo),2)
