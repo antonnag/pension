@@ -38,10 +38,10 @@ class Release(unittest.TestCase):
         c=app.test_client()
         r=c.get('/version')
         self.assertEqual(r.status_code,200)
-        self.assertEqual(r.json['version'],'0.8.0')
-        self.assertIn(b'v0.8.0',c.get('/').data)
-        self.assertIn(b'finance.css?v=0.8.0-',c.get('/').data)
-        self.assertIn(b'steering.js?v=0.8.0-',c.get('/').data)
+        self.assertEqual(r.json['version'],'0.9.0')
+        self.assertIn(b'v0.9.0',c.get('/').data)
+        self.assertIn(b'finance.css?v=0.9.0-',c.get('/').data)
+        self.assertIn(b'steering.js?v=0.9.0-',c.get('/').data)
 
 class Breakdown(unittest.TestCase):
     def test_overrides_reconcile(self):
