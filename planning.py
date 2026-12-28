@@ -4,7 +4,7 @@ import sqlite3
 from datetime import date,timedelta
 from flask import request,session,abort,redirect,render_template,flash
 from imports import cents,day,csv_meta,decode
-from accounts import registry,excluded,reserve_accounts
+from accounts import registry,excluded,reserve_accounts,locked_accounts
 from investment_plans import SCHEMA as INVESTMENT_SCHEMA, read_plans, monthly_transfers
 
 EXCLUDED={'Raiffeisen Kind 1','Raiffeisen Kind 2','UBS Spar CA'}
@@ -43,11 +43,11 @@ def snapshot(db,asof):
     for ac,d,v,source in db.execute("""select * from positions where d<=?
             union all select 'VIAC '||p,d,v,'Depot' from vi where d<=? order by 2""",(asof,asof)):
         current[ac]=(d,v,source)
-    separate=excluded(db); reserves=reserve_accounts(db)
+    separate=excluded(db); reserves=reserve_accounts(db); locked=locked_accounts(db)
     totals=dict(cash=0,invest=0,locked=0,property=0,debt=0,excluded=0,reserve=0)
     for ac,(_,v,_) in current.items():
         k=('excluded' if ac in separate else 'reserve' if ac in reserves else 'debt' if ac in DEBT else
-           'property' if ac=='Immobilie' else 'locked' if ac in LOCKED else
+           'property' if ac=='Immobilie' else 'locked' if ac in LOCKED or ac in locked else
            'invest' if ac in ('VIAC A','VIAC B','Weitere Anlagen') else 'cash')
         totals[k]+=v
     totals['free']=totals['cash']+totals['invest']
@@ -58,34 +58,49 @@ GROUPS=[
  ('Zeitraum und Annahmen',[('years','Planjahre',35),('delay','Monate bis PK-Beginn B',0),('rate','Nettorendite Anlagen % p.a.',0),('infl','Teuerung % p.a.',0),('reserve','Mindestreserve CHF',0)]),
  ('Einnahmen pro Monat in CHF',[('income','Laufende Renten und übrige Einnahmen',None),('wage','Zusätzlich bis PK-Beginn B',0),('after','Zusätzlich ab PK-Beginn B ohne PK',0)]),
  ('Kosten in CHF',[('living','Lebensunterhalt / Monat',None),('fixed','Fixkosten inkl. Zinsen / Monat',None),('tax','Steuern / Monat',None),('holiday','Ferien / Jahr',0),('extra','Weitere Kosten / Jahr',0)]),
- ('Pensionskasse B · drei Alternativen',[('annuity','Monatsrente CHF',None),('capital','Kapital nach Bezugssteuer CHF',None)])]
+ ('Pensionskasse B · drei Alternativen',[('annuity','Monatsrente CHF',None),('ahv13_base','Teil der zusätzlichen Rente B, der 13. AHV berechtigt (monatlich CHF, Schätzung)',0),('capital','Kapital nach Bezugssteuer CHF',None)])]
 
 def parse_plan(r):
     p={}
     for _,items in GROUPS:
         for key,label,_ in items:
-            v=int(r[key]) if key in ('years','delay') else cents(r[key])
+            v=int(r[key]) if key in ('years','delay') else cents(r.get(key,'0') if key=='ahv13_base' else r[key])
             low,high={'years':(1,60),'delay':(0,719),'rate':(-5000,3000),'infl':(0,2000)}.get(key,(0,10**13))
             if not low<=v<=high:raise ValueError(label)
             p[key]=v
     if p['delay']>=p['years']*12:raise ValueError('PK-Beginn ausserhalb der Projektion')
     p['start']=day(r['start']+'-01')
     p['sync_forecast']=bool(r.get('sync_forecast'))
+    if p['ahv13_base']>p['after']:raise ValueError('13. AHV Basis über Zusatzrente')
     return p
 
 def month(start,i):
     y,m=divmod(start.year*12+start.month-1+i,12)
     return f'{m+1:02d}.{y}'
 
+def extra_ahv(p,i):
+    if i<p['delay']:return 0
+    start=date.fromisoformat(p['start']); now=month(start,i)
+    if now[:2]!='12':return 0
+    # Estimated December supplement: eligible monthly AHV for months of entitlement.
+    # Round to full CHF; other retirement benefits are not included in the basis.
+    months=min(12,i-p['delay']+1)
+    return (p.get('ahv13_base',0)*months+600)//1200*100
+
 def retirement_entries(p):
     """Generated, read-only pension income for the selected annuity case."""
     if not p or not p.get('sync_forecast'): return []
     first=month(date.fromisoformat(p['start']),p['delay'])
     first=first[3:]+'-'+first[:2]
-    return [dict(id=-i,label=label,kind='Einkommen',amount=p[key],first=first,
+    rows=[dict(id=-i,label=label,kind='Einkommen',amount=p[key],first=first,
                  last='9900-12',step=1,source='retirement')
             for i,(key,label) in enumerate([('after','Partner B · AHV / weitere Rente gemäss Pensionsplanung'),
                 ('annuity','Partner B · Pensionskassenrente gemäss Pensionsplanung')],1) if p[key]>0]
+    if p.get('ahv13_base',0)>0:
+        i=p['delay']+12-int(first[5:7]); year=int(first[:4]); first_dec=f'{year}-12'
+        for j,(a,b,v) in enumerate([(first_dec,first_dec,extra_ahv(p,i)),(f'{year+1}-12','9900-12',extra_ahv(p,i+12))],3):
+            if v>0: rows.append(dict(id=-j,label='Partner B · 13. AHV (Schätzung)',kind='Einkommen',amount=v,first=a,last=b,step=12,source='retirement'))
+    return rows
 
 def project(p,t,capital=False,investment_schedule=None,budget=None):
     share=float(capital)
@@ -109,8 +124,8 @@ def project(p,t,capital=False,investment_schedule=None,budget=None):
             monthly_costs,repay=costs,0
         else:
             income,monthly_costs,repay=b['plan_income'],b['costs'],b['repay']
-        if retired: income+=p['after']+round(p['annuity']*(1-share))
-        flow=income-round(monthly_costs*(1+p['infl']/10000)**(i/12))-repay
+        if retired: income+=p['after']+round(p['annuity']*(1-share))+extra_ahv(p,i)
+        flow=income-round(monthly_costs*(1+p['infl']/10000)**(i/12))-repay-(b or {}).get('locked_contribution',0)
         if i==p['delay']: first=flow
         cash+=flow
         invest+=round(invest*rate)
@@ -137,7 +152,7 @@ def register(app,path):
         with sqlite3.connect(path) as db:
             reg=registry(db)
             choices=[a for a,r in reg.items() if r['bank']!='Swisscard']+OTHER
-            sep=excluded(db); reserves=reserve_accounts(db)
+            sep=excluded(db); reserves=reserve_accounts(db); locked=locked_accounts(db)
             labels={a:r['label'] for a,r in reg.items()}
             if request.method=='POST':
                 r=request.form
@@ -178,6 +193,6 @@ def register(app,path):
                 s['dash']={'Rente':'none','Kapital':'10 6','50/50':'3 5'}[s['label']]
                 s['line']=' '.join(f'{12+696*i/p["years"]:.2f},{y(v)}' for i,v in enumerate(s['points']))
             nextmonth=(today.replace(day=28)+timedelta(days=4)).strftime('%Y-%m')
-            return render_template('planning.html',choices=choices,excluded=sep,reserves=reserves,labels=labels,groups=GROUPS,
-                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|reserves|LOCKED|DEBT),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
+            return render_template('planning.html',choices=choices,excluded=sep,reserves=reserves,locked_accounts=locked,labels=labels,groups=GROUPS,
+                stale=any((cutoff-date.fromisoformat(v[0])).days>62 for a,v in base.items() if a not in sep|reserves|LOCKED|DEBT|locked),today=today,data=data,tot=tot,p=p,results=results,opening=opening,cutoff=cutoff,base=base,
                 start=p.get('start',nextmonth)[:7],zero=y(0),month=month,origin=start,investment_plans=investment_plans)
