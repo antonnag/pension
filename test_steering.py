@@ -32,16 +32,51 @@ class Steering(unittest.TestCase):
         self.assertEqual(selected['cash'],selected['opening']+130000)
         self.assertEqual(next(f for f in rows if f['month']==shift(nextm,1))['flow'],200000)
 
+    def test_wealth_reporting_perimeter_and_household_unchanged(self):
+        today=date.today().isoformat()
+        self.db.executemany("insert into account_registry values(?,?,?,?,?)",[
+            ("test-main","UBS","id-main","Privatkonto",1),
+            ("test-christon","UBS","id-christon","Christon",0),
+            ("test-reserve","Raiffeisen","id-reserve","Hypothekenreserve",1),
+            ("test-3a","ZKB","id-3a","Gebundene Vorsorge",1)])
+        self.db.executemany("insert into account_role values(?,?)",[
+            ("test-christon","earmarked"),("test-reserve","mortgage_reserve"),("test-3a","pension_locked")])
+        self.db.executemany("insert into positions values(?,?,?,?)",[
+            (a,today,v,"Manuell") for a,v in [
+                ("test-main",30000000),("test-christon",2400000),
+                ("test-reserve",608000),("test-3a",4350000)]])
+        self.db.execute("insert into vi values('A',?,12900000,0,0)",(today,))
+        self.db.commit()
+        j=self.c.get('/export').json['totals']
+        self.assertEqual((j['financial_total'],j['report_free'],j['free']),
+                         (49650000,45300000,42900000))
+        for route in ('/steering','/reports','/planung'):
+            r=self.c.get(route)
+            self.assertEqual(r.status_code,200)
+            for value in ('Gesamtvermögen','Freies Vermögen','496’500.00','453’000.00'):
+                self.assertIn(value.encode(),r.data)
+        from wealth_pdf import build_pdf
+        from pypdf import PdfReader
+        from io import BytesIO
+        pdf=PdfReader(BytesIO(build_pdf(self.db,date.today())))
+        self.assertEqual(len(pdf.pages),3)
+        first=pdf.pages[0].extract_text()
+        self.assertIn('GESAMTVERMÖGEN\nCHF 496’500.00',first)
+        self.assertIn('FREIES VERMÖGEN\nCHF 453’000.00',first)
+        self.db.execute("delete from account_role where ac like 'test-%'")
+        self.db.commit()
+
+
 class Release(unittest.TestCase):
     def test_version_and_assets(self):
         from test_app import app
         c=app.test_client()
         r=c.get('/version')
         self.assertEqual(r.status_code,200)
-        self.assertEqual(r.json['version'],'0.9.1')
-        self.assertIn(b'v0.9.1',c.get('/').data)
-        self.assertIn(b'finance.css?v=0.9.1-',c.get('/').data)
-        self.assertIn(b'steering.js?v=0.9.1-',c.get('/').data)
+        self.assertEqual(r.json['version'],'0.9.2')
+        self.assertIn(b'v0.9.2',c.get('/').data)
+        self.assertIn(b'finance.css?v=0.9.2-',c.get('/').data)
+        self.assertIn(b'steering.js?v=0.9.2-',c.get('/').data)
 
 class Breakdown(unittest.TestCase):
     def test_overrides_reconcile(self):

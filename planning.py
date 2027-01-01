@@ -38,20 +38,34 @@ def capture(db,ac,rows,data,bank):
             db.execute("insert or ignore into positions values(?,?,?,'Import')",(ac,d,cents(meta['Anfangssaldo'])))
     return saved
 
+def position_category(ac, separate, reserves=(), locked=()):
+    if ac in separate: return 'excluded'
+    if ac in reserves: return 'reserve'
+    if ac in DEBT: return 'debt'
+    if ac=='Immobilie': return 'property'
+    if ac in LOCKED or ac in locked: return 'locked'
+    if ac in ('VIAC A','VIAC B','Weitere Anlagen'): return 'invest'
+    return 'cash'
+
 def snapshot(db,asof):
     current={}
     for ac,d,v,source in db.execute("""select * from positions where d<=?
             union all select 'VIAC '||p,d,v,'Depot' from vi where d<=? order by 2""",(asof,asof)):
         current[ac]=(d,v,source)
+    reg=registry(db) if db.execute("select 1 from sqlite_master where name='account_registry'").fetchone() else {}
+    # Credit-card statements are cash flows, not bank balances.
+    current={ac:v for ac,v in current.items() if reg.get(ac,{}).get('bank')!='Swisscard'}
     separate=excluded(db); reserves=reserve_accounts(db); locked=locked_accounts(db)
     totals=dict(cash=0,invest=0,locked=0,property=0,debt=0,excluded=0,reserve=0)
     for ac,(_,v,_) in current.items():
-        k=('excluded' if ac in separate else 'reserve' if ac in reserves else 'debt' if ac in DEBT else
-           'property' if ac=='Immobilie' else 'locked' if ac in LOCKED or ac in locked else
-           'invest' if ac in ('VIAC A','VIAC B','Weitere Anlagen') else 'cash')
-        totals[k]+=v
+        totals[position_category(ac,separate,reserves,locked)]+=v
+    # Household-only amounts remain the basis for budgeting and pension scenarios.
     totals['free']=totals['cash']+totals['invest']
     totals['net']=totals['free']+totals['reserve']+totals['locked']+totals['property']-totals['debt']
+    # Reporting perimeter includes separately held bank balances (e.g. Christon).
+    # Mortgage reserve, property and debt are not part of the financial-asset total.
+    totals['report_free']=totals['free']+totals['excluded']
+    totals['financial_total']=totals['report_free']+totals['locked']
     return current,totals
 
 GROUPS=[

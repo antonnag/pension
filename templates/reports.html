@@ -1,7 +1,13 @@
 {% extends "base.html" %}
+{% import "steering_views.html" as sv with context %}
 {% block content %}
 <h1>Reports</h1>
 <p>Vermögensberichte als unveränderliche PDF-Dateien. Neue Importe ändern bereits archivierte Berichte nicht.</p>
+<div class="kpi-grid steering-kpis">
+  {{sv.metric('Gesamtvermögen',totals.financial_total if has_positions else none,'Alle Bankkonten und Anlagen · ohne Hypothekenreserve',true)}}
+  {{sv.metric('Freies Vermögen',totals.report_free if has_positions else none,'Inkl. separate Guthaben · ohne Säule 3a und Hypothekenreserve',true)}}
+</div>
+<p><small>Davon frei für den Haushalt: {{totals.free|chf if has_positions else '–'}} CHF. Separat geführte Guthaben zählen zum Report, nicht zum Haushaltsbudget.</small></p>
 <section class="panel">
   <h2>Vermögensbericht erstellen</h2>
   <p>Kontosalden, Vermögensentwicklung der letzten fünf Monate und VIAC-Auswertung. Aktueller Datenstand beim Erstellen.</p>

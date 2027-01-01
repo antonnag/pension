@@ -37,13 +37,19 @@ class WealthPDF(unittest.TestCase):
             self.assertEqual(points[1]['totals']['net'],150000)
             self.assertEqual(points[-1]['totals']['net'],6487875)
             self.assertEqual(points[-1]['totals']['excluded'],900000)
+            self.assertEqual(points[-1]['totals']['financial_total'],7387875)
+            self.assertEqual(points[-1]['totals']['report_free'],7362777)
             self.assertNotIn("VIAC A",points[-2]["pos"])
             reader=PdfReader(io.BytesIO(build_pdf(db,date(2026,12,25))))
             text="\n".join(p.extract_text() for p in reader.pages)
-            for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","+500.00","∆ Vormonat","+300.00"):
+            for value in ("Vermögensübersicht","25.12.2026","Familienkonto","UBS Privat","VIAC A","Säule 3a B","Ohne Saldo","n. v. / Datenbasis","∆ Vormonat","+300.00"):
                 self.assertIn(value,text)
             self.assertNotIn("Kreditkarte\n",text)
-            self.assertIn("1’500",reader.pages[0].extract_text())
+            first=reader.pages[0].extract_text()
+            self.assertIn("GESAMTVERMÖGEN\nCHF 73’878.75",first)
+            self.assertIn("FREIES VERMÖGEN\nCHF 73’627.77",first)
+            self.assertEqual(len(reader.pages),3)
+            self.assertIn("1’500",first)
             self.assertIn("1’800",reader.pages[1].extract_text())
     def test_viac_payments_are_not_historical_market_values(self):
         with sqlite3.connect(":memory:") as db:
