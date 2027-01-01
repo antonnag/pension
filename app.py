@@ -8,7 +8,7 @@ from flask import Flask, request, render_template, redirect, flash, abort, sessi
 from imports import read, keyed, day, cents
 
 app = Flask(__name__)
-APP_VERSION = "0.9.1"
+APP_VERSION = "0.9.2"
 APP_REVISION = os.getenv("APP_REVISION", "local")
 BUILD_ID = APP_REVISION[:12] if APP_REVISION != "local" else "local"
 
@@ -259,7 +259,8 @@ def reports_page():
         db.row_factory = sqlite3.Row
         rows = db.execute("""SELECT id, created_at, data_as_of, report_month, filename,
             app_version, length(pdf) AS size FROM report_archive ORDER BY created_at DESC, id DESC""").fetchall()
-    return render_template("reports.html", title="Reports", reports=rows, token=token)
+        positions, totals = planning.snapshot(db, date.today().isoformat())
+    return render_template("reports.html", title="Reports", reports=rows, token=token, totals=totals, has_positions=bool(positions))
 
 
 @app.post("/reports/generate")
