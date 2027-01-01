@@ -11,7 +11,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Flowable, PageBreak
 
-from planning import snapshot, DEBT, LOCKED
+from planning import snapshot, position_category as category
 from accounts import registry, excluded, reserve_accounts, locked_accounts
 
 NAVY = colors.HexColor("#142C43")
@@ -24,15 +24,6 @@ def month_end(today, delta):
     y, m = divmod(today.year * 12 + today.month - 1 + delta, 12)
     return min(today, date(y, m + 1, monthrange(y, m + 1)[1]))
 
-def category(ac, separate, reserves=(), locked=()):
-    if ac in separate: return "excluded"
-    if ac in reserves: return "reserve"
-    if ac in DEBT: return "debt"
-    if ac == "Immobilie": return "property"
-    if ac in LOCKED or ac in locked: return "locked"
-    if ac in ("VIAC A", "VIAC B", "Weitere Anlagen"): return "invest"
-    return "cash"
-
 def report_data(db, today):
     reg, separate = registry(db), excluded(db)
     reserves=reserve_accounts(db); locked=locked_accounts(db)
@@ -40,21 +31,17 @@ def report_data(db, today):
     points = []
     for cutoff in months:
         pos, totals = snapshot(db, cutoff.isoformat())
-        # Credit cards are liabilities only if explicitly entered as debt; no bank balance.
-        pos = {a:v for a,v in pos.items() if reg.get(a, {}).get("bank") != "Swisscard"}
-        scope = {a for a in pos if a not in separate}
-        totals = {k:sum(v[1] for a,v in pos.items() if category(a,separate,reserves,locked)==k)
-                  for k in ("cash","invest","locked","property","debt","excluded","reserve")}
-        totals["free"] = totals["cash"] + totals["invest"]
-        totals["net"] = totals["free"] + totals["reserve"] + totals["locked"] + totals["property"] - totals["debt"]
-        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope,reserves=reserves,locked=locked))
+        categories = {a:category(a,separate,reserves,locked) for a in pos}
+        scope = {a for a,k in categories.items() if k not in ('excluded',)}
+        points.append(dict(cutoff=cutoff, pos=pos, totals=totals, scope=scope,
+                           categories=categories,reserves=reserves,locked=locked))
     keys = set().union(*(p["pos"] for p in points[1:]))
     keys.update(a for a,r in reg.items() if r["bank"]!="Swisscard")
     groups = [(k,label,sorted((a for a in keys if category(a,separate,reserves,locked)==k),
                 key=lambda a:(reg.get(a,{}).get("label",a).casefold(),a)))
               for k,label in [("cash","Bankkonten und Bargeld"),("invest","Freie Anlagen"),
                   ("reserve","Hypothekenreserve · zweckgebunden"),("locked","Gebundene Vorsorge"),("property","Immobilien"),
-                  ("debt","Schulden (Abzug)"),("excluded","Separat · nicht im Gesamtvermögen")]]
+                  ("debt","Schulden (Abzug)"),("excluded","Separate Bankguthaben")]]
     return points, groups, {a:r["label"] for a,r in reg.items()}
 
 def money(v, signed=False):
@@ -127,9 +114,14 @@ def render_report(points, groups, labels, today, history=None):
     def p(txt, style=body): return Paragraph(str(txt), style)
     def e(txt): return escape(str(txt))
     def fmt(d): return d.strftime("%d.%m.%Y")
+    def asset_scope(k,x):
+        buckets={'financial_total':{'cash','invest','excluded','locked'},
+                 'report_free':{'cash','invest','excluded'},
+                 'free':{'cash','invest'},
+                 'net':{'cash','invest','locked','reserve','property','debt'}}
+        return {a for a,c in x["categories"].items() if c in buckets.get(k,{k})}
     def known(k,x):
-        cats={category(a,set(),x.get("reserves",()),x.get("locked",())) for a in x["scope"]}
-        return bool(cats) if k=="net" else bool(cats & {"cash","invest"}) if k=="free" else k in cats
+        return bool(asset_scope(k,x))
     def value(k,x=latest):
         return x["totals"][k] if known(k,x) else None
     def amount_cell(v, signed=False, bold=False):
@@ -175,7 +167,7 @@ def render_report(points, groups, labels, today, history=None):
 
     class Overview(Flowable):
         def __init__(self):
-            Flowable.__init__(self); self.width=width; self.height=221
+            Flowable.__init__(self); self.width=width; self.height=215
         def draw(self):
             c=self.canv; w=self.width
             def txt(x,y,s,size=10,color=ink,bold=False,right=False):
@@ -183,16 +175,14 @@ def render_report(points, groups, labels, today, history=None):
                 (c.drawRightString if right else c.drawString)(x,y,str(s))
             def rounded(x,y,w,h,fill):
                 c.setFillColor(fill); c.roundRect(x,y,w,h,8,fill=1,stroke=0)
-            # Hero and accompanying KPIs.
-            rounded(0,148,w,73,NAVY)
-            txt(17,202,"ERFASSTES NETTOVERMÖGEN",9,colors.HexColor("#C5E3E0"),True)
-            txt(17,169,"CHF "+money(value("net")),26,WHITE,True)
-            cols=[("Frei verfügbar","free"),("Bankguthaben","cash"),("Freie Anlagen","invest")]
-            for i,(label,k) in enumerate(cols):
-                x=w*.43+i*w*.19
-                c.setStrokeColor(colors.HexColor("#426074")); c.line(x-10,162,x-10,207)
-                txt(x,195,label,9,colors.HexColor("#C5E3E0"))
-                txt(x,174,money(value(k)),15,WHITE,True)
+            # Equally prominent financial wealth and free financial wealth.
+            for i,(label,k,col) in enumerate([
+                ("GESAMTVERMÖGEN","financial_total",NAVY),("FREIES VERMÖGEN","report_free",TEAL)]):
+                x=i*(w/2+4)
+                rounded(x,148,w/2-4,67,col)
+                txt(x+15,198,label,10,WHITE,True)
+                txt(x+15,174,"CHF "+money(value(k)),25,WHITE,True)
+                txt(x+15,157,"Ohne Hypothekenreserve" if i==0 else "Inkl. separate Guthaben, ohne 3a",8,WHITE)
             # Two analytical cards.
             chart_w=w*.58-6; ax=chart_w+12; aw=w-ax
             rounded(0,0,chart_w,138,PALE); rounded(ax,0,aw,138,PALE)
@@ -225,9 +215,9 @@ def render_report(points, groups, labels, today, history=None):
                         txt(tx,yy+7,label,8,TEAL,True)
             else: txt(15,60,"Keine erfassten Bankguthaben.",10,grey)
             txt(ax+13,120,"Vermögensaufteilung",12,ink,True)
-            txt(ax+13,107,"Positive erfasste Vermögenswerte · ohne Schulden",8,grey)
+            txt(ax+13,107,"Gesamtvermögen · ohne Hypothekenreserve",8,grey)
             parts=[("Bankguthaben","cash",NAVY),("Freie Anlagen","invest",TEAL),
-                   ("Hypothekenreserve","reserve",colors.HexColor("#A76A4B")),("Gebundene Vorsorge","locked",gold),("Immobilien","property",colors.HexColor("#809BAB"))]
+                   ("Separate Guthaben","excluded",colors.HexColor("#809BAB")),("Gebundene Vorsorge","locked",gold)]
             parts=[(label,k,col,value(k)) for label,k,col in parts if value(k) is not None]
             denom=sum(v for _,_,_,v in parts if v>0)
             cursor=ax+13; bw=aw-26
@@ -247,15 +237,19 @@ def render_report(points, groups, labels, today, history=None):
            Spacer(1,9),Overview(),Spacer(1,10),
            p("<b>Monatliche Vermögensbilanz</b>",ParagraphStyle("sec",parent=small,fontSize=12,leading=15)),Spacer(1,5)]
     summary=[headers]
-    for k,l in [("cash","Bankkonten / Bargeld"),("invest","Freie Anlagen"),("free","Frei verfügbar"),
-                ("reserve","Hypothekenreserve"),("locked","Gebundene Vorsorge"),("property","Immobilien"),("debt","Schulden (Abzug)"),("net","Nettovermögen erfasst")]:
-        summary.append([p(l,strong if k in ("free","net") else small)]+[amount_cell(shown(k,value(k,x)),bold=k in ("free","net") or x is latest) for x in visible])
-    changes=[]
-    for prev,cur in zip(points,visible):
-        changes.append(p("n. v. / Datenbasis",cell) if not prev["scope"] or prev["scope"]!=cur["scope"] else amount_cell(cur["totals"]["net"]-prev["totals"]["net"],signed=True,bold=cur is latest))
-    summary.append([p("Veränderung zum Vormonat",strong)]+changes)
-    story += [table(summary,compact=True,subtotal=(3,),emphasis=(8,)),Spacer(1,5),
-              p("Fehlende Positionen (–) sind keine Nullbeträge. Monatsveränderungen nur bei gleicher erfasster Positionsmenge; keine Renditeberechnung. Hypothekenreserve ist zweckgebunden und nur im Nettovermögen enthalten. Immobilien und Schulden nur soweit erfasst. Der laufende Monat ist vorläufig.",body)]
+    for k,l in [("cash","Bankkonten / Bargeld"),("invest","Freie Anlagen"),
+                ("excluded","Separate Bankguthaben"),("report_free","Freies Vermögen"),
+                ("locked","Gebundene Vorsorge"),("financial_total","Gesamtvermögen"),
+                ("reserve","Hypothekenreserve (separat)"),("free","Davon frei für den Haushalt")]:
+        summary.append([p(l,strong if k in ("report_free","financial_total") else small)]+[amount_cell(shown(k,value(k,x)),bold=k in ("report_free","financial_total") or x is latest) for x in visible])
+    for k,label in [("financial_total","Δ Gesamtvermögen"),("report_free","Δ Freies Vermögen")]:
+        changes=[]
+        for prev,cur in zip(points,visible):
+            before,after=asset_scope(k,prev),asset_scope(k,cur)
+            changes.append(p("n. v. / Datenbasis",cell) if not before or before!=after else amount_cell(cur["totals"][k]-prev["totals"][k],signed=True,bold=cur is latest))
+        summary.append([p(label,strong)]+changes)
+    story += [table(summary,compact=True,subtotal=(4,),emphasis=(6,)),Spacer(1,5),
+              p("Gesamtvermögen = freies Vermögen + gebundene Vorsorge. Freies Vermögen umfasst Bankguthaben und freie Anlagen inkl. separat geführter Guthaben (z. B. Christon). Hypothekenreserve, Immobilien und Schulden sind nicht Teil dieser Finanzvermögenskennzahlen. Haushaltsbudget und Pensionssimulation schliessen separate Guthaben weiterhin aus. – = fehlende Werte; Δ nur bei gleicher Positionsmenge. Der laufende Monat ist vorläufig.",body)]
     # Separate analytical page: recorded balances and invested cash flows are
     # deliberately different series, so deposits never masquerade as market gains.
     history=history or []
@@ -295,7 +289,8 @@ def render_report(points, groups, labels, today, history=None):
             blue=colors.HexColor("#597F9D")
             orange=colors.HexColor("#BA7E31")
             series=[
-               ("Nettovermögen erfasst",NAVY,[value("net",vp[d]) if d in vp else None for d in dates],[vp[d]["scope"] if d in vp else None for d in dates],False),
+               ("Gesamtvermögen",NAVY,[value("financial_total",vp[d]) if d in vp else None for d in dates],[asset_scope("financial_total",vp[d]) if d in vp else None for d in dates],False),
+               ("Freies Vermögen",colors.HexColor("#895C9B"),[value("report_free",vp[d]) if d in vp else None for d in dates],[asset_scope("report_free",vp[d]) if d in vp else None for d in dates],False),
                ("Bank + VIAC-Nettozahlungen",blue,[capital_basis(vp[d]) if d in vp else None for d in dates],cash_scopes,True),
                ("Bankguthaben",grey,[value("cash",vp[d]) if d in vp else None for d in dates],cash_scopes,False),
                ("VIAC-Nettozahlungen kumuliert",TEAL,[hp.get(d,{}).get("deposits") for d in dates],None,False),
@@ -348,7 +343,7 @@ def render_report(points, groups, labels, today, history=None):
                         txt(tx,ly,label,7,col,True)
             else:txt(18,170,"Keine Werte erfasst.",10,grey)
             for i,(name,col,vs,_,_) in enumerate(series):
-                ly=54-i*10
+                ly=57-i*9
                 c.setFillColor(col);c.roundRect(14,ly-1,8,8,2,fill=1,stroke=0)
                 txt(27,ly,name,8,ink)
                 observed=[(d,v) for d,v in zip(dates,vs) if v is not None]
@@ -419,7 +414,7 @@ def render_report(points, groups, labels, today, history=None):
         for a in keys:
             rows.append([p(e(labels.get(a,a)),small)]+[balance(x["pos"].get(a),x["cutoff"],k,x is latest) for x in visible]+[amount_cell(change(k,a),signed=True)])
     story += [table(rows,compact=True,group_rows=group_rows,col_widths=detail_widths,current_col=-2),Spacer(1,7),
-              p("* Saldodaten älter als 62 Tage. Δ = Veränderung zum Vormonat nur bei neuem Saldodatum; Gruppendifferenz nur bei durchgehend vergleichbaren Positionen. – = fehlende oder nicht vergleichbare Werte, nicht CHF 0.00. Separate Konten und Kreditkarten werden nicht zum Vermögen addiert.",body)]
+              p("* Saldodaten älter als 62 Tage. Δ = Veränderung zum Vormonat nur bei neuem Saldodatum; Gruppendifferenz nur bei durchgehend vergleichbaren Positionen. – = fehlende oder nicht vergleichbare Werte, nicht CHF 0.00. Separate Bankguthaben zählen zum ausgewiesenen freien Vermögen; Kreditkarten und Hypothekenreserve zählen nicht zu den beiden Vermögenstotals.",body)]
     def footer(canvas,doc):
         w,h=landscape(A4);canvas.setStrokeColor(TEAL);canvas.setLineWidth(1.2);canvas.line(31,h-29,w-31,h-29)
         canvas.setFillColor(ink);canvas.setFont("Helvetica-Bold",9);canvas.drawString(31,h-20,"AJ PENSION")
