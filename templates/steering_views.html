@@ -19,9 +19,9 @@
 {{chart('cashflow',ns.p)}}<div class=chart-month-links>{% for s in steering %}<a href="/{{area}}?month={{s.month}}{% if area=='forecast' %}&months={{horizon}}{% endif %}#month-detail" class="{{'selected' if s.month==m}}" title="{{s.month}}">{{s.month[5:7]}}/{{s.month[2:4]}}</a>{% endfor %}</div><small>Actual aus importierten Buchungen · gestrichelt = Forecast · fehlende Daten bleiben leer.</small></section>
 {% endmacro %}
 {% macro wealth_chart() %}
-<section class="panel chart-panel"><div class=panel-head><div><h2>Vermögensentwicklung</h2><small>Bankguthaben und freie Anlagen (inkl. VIAC)</small></div><span class=pill>+8M Plan</span></div>
+<section class="panel chart-panel"><div class=panel-head><div><h2>Vermögensentwicklung Haushalt</h2><small>Bankguthaben und freie Anlagen (inkl. VIAC, ohne separate Guthaben)</small></div><span class=pill>+8M Plan</span></div>
 {% set ns=namespace(p=[]) %}{% for s in steering %}{% set ns.p=ns.p+[dict(month=s.month,phase='forecast' if s.forecast else 'actual',value=s.wealth)] %}{% endfor %}{{chart('line',ns.p)}}
-<div class=mini-metrics><div><small>Heute erfasst</small><strong>{{money(total.free) if has_cash or total.invest else '–'}}</strong></div><div><small>Freie Anlagen</small><strong>{{money(total.invest)}}</strong></div><div><small>Plan am Ende</small><strong>{{money(steering[-1].wealth) if steering[-1].wealth is not none else '–'}}</strong></div></div><small>Erfasste Salden und geplante Anlageüberträge; keine Renditeannahme im kurzfristigen Forecast.</small></section>
+<div class=mini-metrics><div><small>Frei für den Haushalt</small><strong>{{money(total.free) if has_cash or total.invest else '–'}}</strong></div><div><small>Freie Anlagen</small><strong>{{money(total.invest)}}</strong></div><div><small>Plan am Ende</small><strong>{{money(steering[-1].wealth) if steering[-1].wealth is not none else '–'}}</strong></div></div><small>Erfasste Salden und geplante Anlageüberträge; keine Renditeannahme im kurzfristigen Forecast.</small></section>
 {% endmacro %}
 {% macro accounts_view() %}
 <section class="panel liquidity-panel"><div class=panel-head><div><h2>Zusammensetzung der Liquidität</h2><small>Konten · Stichtag {{account_cutoff}}</small></div><div class=account-total><small>Frei verfügbare Bankguthaben</small><strong>{{money(selected_total.cash) if selected_has_cash else '–'}}</strong><small>Hypothekenreserve: {{money(selected_total.reserve)}}</small>{% if earmarked_accounts %}<small>Zweckgebundene Konten separat: {{money(selected_earmarked_value)}}</small>{% endif %}</div></div>
@@ -44,9 +44,13 @@
 {% macro dashboard() %}{{stale_notice()}}
 <div class=steering-actions><div><small>{{'Actuals bis '+actual_as_of if actual_as_of else 'Noch keine Actuals'}}</small></div><a class=btn href="/imports">Monatsdaten importieren</a><a class="btn primary" href="/forecast">Plan bearbeiten</a></div>
 <div class="kpi-grid steering-kpis">
+{{metric('Gesamtvermögen',total.financial_total if has_wealth else none,'Alle Bankkonten und Anlagen · ohne Hypothekenreserve',true)}}
+{{metric('Freies Vermögen',total.report_free if has_wealth else none,'Inkl. separate Guthaben · ohne Säule 3a und Hypothekenreserve',true)}}
+</div>
+<p><small>Frei für die Haushaltsplanung (ohne separate Guthaben): {{money(total.free) if has_wealth else '–'}}. <a href="/reports">Vermögensbericht PDF →</a></small></p>
+<div class="kpi-grid steering-kpis">
 {{metric('Bestätigte Liquidität',total.cash if has_cash else none,'Ohne Hypothekenreserve',true)}}
 {{metric('Nächster Free Cashflow',nextp.flow if nextp else none,nextp.month if nextp else '',false,true)}}
-{{metric('Finanzvermögen',total.free if has_cash or total.invest else none,'Liquidität + freie Anlagen')}}
 {{metric('Monatssaldo Actual',cur.balance if cur.n else none,m,false,true)}}
 </div>
 {{accounts_view()}}
