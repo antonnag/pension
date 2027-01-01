@@ -744,7 +744,7 @@ def register(app, path, types, coverage):
                 accounts=accounts,registry=reg,labels=labels,separate=separate,
                 selected_positions=selected_positions,account_cutoff=account_cutoff,
                 history=history,start_forecast=start_forecast,month_forecast=month_forecast,dismissed=dismissed,has_cash=has_cash,income_kinds=INCOMES,
-                total=total,
+                total=total,has_wealth=bool(positions),
                 steering=steering,cur_actual=cur_actual,cur_plan=cur_plan,nextp=nextp,low=low,
                 first_negative=first_negative,selected_total=selected_total,selected_has_cash=selected_has_cash,
                 month_options=month_options,horizon_future=horizon_future,
